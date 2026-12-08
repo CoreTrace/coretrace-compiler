@@ -12,6 +12,17 @@ From v0.8.0 on, each release also has detailed notes on the
 [releases page](https://github.com/CoreTrace/coretrace-compiler/releases), citing every
 pull request.
 
+## Unreleased
+
+### Behaviour changes
+
+- **A driver error fails a compilation in every mode.** A compilation to memory, to a module
+  (`compileToModule`) or with `--instrument` now fails when Clang's driver reports an error, and
+  gives no output: no IR, no module, no object. It printed the error and gave its output, where
+  clang and a plain compilation to a file fail. This includes an option of GCC's that Clang
+  rejects, such as `-fno-var-tracking-assignments`. A driver warning, such as an unused argument,
+  lets the compilation go on (#268, #264).
+
 ## v0.13.0 (2026-11-17)
 
 compilerlib compiles from several threads at once: each compilation has a working directory of
