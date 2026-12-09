@@ -2373,6 +2373,39 @@ int once(int x) { return x; }
                              [](const ::testing::TestParamInfo<bool>& info)
                              { return info.param ? "Instrumented" : "Plain"; });
 
+    // Output in memory takes a single -cc1 job: a source compiled without -c or -S, which a link
+    // would follow, is refused before any job runs, and leaves the process where it is, though
+    // the link would have moved it (#267).
+    class WorkingDirectoryRefusalTest
+        : public WorkingDirectoryTest,
+          public ::testing::WithParamInterface<compilerlib::OutputMode>
+    {
+    };
+
+    TEST_P(WorkingDirectoryRefusalTest, RefusedCompilationLeavesTheProcessInItsDirectory)
+    {
+        const fs::path project = writeProject("project", 42);
+        const fs::path processDirectory = fs::current_path();
+        const compilerlib::CompileResult result = compilerlib::compile(
+            {"-working-directory", project.string(), "-Iinc", "unit.c"}, GetParam());
+        const fs::path directoryAfter = fs::current_path();
+        fs::current_path(processDirectory);
+        EXPECT_FALSE(result.success);
+        EXPECT_NE(
+            result.diagnostics.find("in-memory output only supports a single compilation job"),
+            std::string::npos)
+            << result.diagnostics;
+        EXPECT_EQ(directoryAfter, processDirectory);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(InMemory, WorkingDirectoryRefusalTest,
+                             ::testing::Values(compilerlib::OutputMode::ToMemory,
+                                               compilerlib::OutputMode::ToMemoryBitcode),
+                             [](const ::testing::TestParamInfo<compilerlib::OutputMode>& info) {
+                                 return info.param == compilerlib::OutputMode::ToMemory ? "IR"
+                                                                                        : "Bitcode";
+                             });
+
     // A relative directory is relative to the process's working directory, for the driver
     // and for the jobs it gives the option to.
     TEST_F(WorkingDirectoryTest, RelativeDirectoryIsRelativeToTheProcess)
