@@ -1553,8 +1553,9 @@ namespace compilerlib
             // working directory of the whole process, so it must not run while another
             // compilation of the process does. It does not move with -###, which only prints the
             // jobs where clang's driver runs them, though compilerlib's own runner still runs
-            // them.
+            // them, nor after an error of the driver's, as clang's driver then runs no job.
             if (!ctx.working_directory.empty() && !allJobsRunInProcess(*comp, driverExecutes) &&
+                !diags->hasErrorOccurred() &&
                 !comp->getArgs().hasArg(clang_compat::options::OPT__HASH_HASH_HASH))
             {
                 if (const std::error_code ec =
