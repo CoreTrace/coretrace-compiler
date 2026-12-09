@@ -23,6 +23,15 @@ pull request.
   rejects, such as `-fno-var-tracking-assignments`. A driver warning, such as an unused argument,
   lets the compilation go on (#268, #264).
 
+### Fixes
+
+- **A compilation that runs no job leaves the process where it is**, with `-working-directory`.
+  A compilation refused before its jobs ran moved the process to the directory when one of its
+  jobs would have run as a program of its own, as a link does: a compilation to memory or to a
+  module (`compileToModule`) of a source without `-c` or `-S`, and one with an error of Clang's
+  driver. So did a compilation with `-fdriver-only`, whose jobs Clang's driver only logs. A
+  compilation that links or assembles still moves the process, as clang does (#271, #267).
+
 ## v0.13.0 (2026-11-17)
 
 compilerlib compiles from several threads at once: each compilation has a working directory of
