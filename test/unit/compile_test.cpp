@@ -2463,6 +2463,23 @@ int once(int x) { return x; }
         EXPECT_EQ(directoryAfter, processDirectory);
     }
 
+    // Where clang's driver runs the jobs, -### only prints them: the process stays where it is.
+    TEST_F(WorkingDirectoryTest, PrintedCompilationLeavesTheProcessInItsDirectory)
+    {
+        const fs::path project = writeProject("project", 42);
+        writeSource("project/main.c", "int value(void);\nint main(void) { return value(); }\n");
+        const fs::path processDirectory = fs::current_path();
+        const compilerlib::CompileResult result =
+            compilerlib::compile({"-working-directory", project.string(), "-Iinc", "unit.c",
+                                  "main.c", "-o", "program", "-###"},
+                                 compilerlib::OutputMode::ToFile);
+        const fs::path directoryAfter = fs::current_path();
+        fs::current_path(processDirectory);
+        EXPECT_TRUE(result.success) << result.diagnostics;
+        EXPECT_FALSE(fs::exists(project / "program") || fs::exists(project / "program.exe"));
+        EXPECT_EQ(directoryAfter, processDirectory);
+    }
+
     // A relative directory is relative to the process's working directory, for the driver
     // and for the jobs it gives the option to.
     TEST_F(WorkingDirectoryTest, RelativeDirectoryIsRelativeToTheProcess)
