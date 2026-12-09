@@ -2369,23 +2369,24 @@ int once(int x) { return x; }
         EXPECT_FALSE(stray);
     }
 
-    // After an error of the driver's, no job runs, the link included (#264): the process stays
-    // where it is, whether the driver or compilerlib runs the jobs (#267).
+    // After an error of the driver's, no job runs (#264), not even the assembler, which runs as a
+    // program of its own, as a link does, and needs no runtime when instrumented: the process
+    // stays where it is, whether the driver or compilerlib runs the jobs (#267).
     TEST_P(WorkingDirectoryOutputTest, CompilationWithADriverErrorLeavesTheProcessInItsDirectory)
     {
-        const fs::path project = writeProject("project", 42);
-        writeSource("project/main.c", "int value(void);\nint main(void) { return value(); }\n");
+        writeSource("project/empty.s", "");
+        const fs::path project = path("project");
         const fs::path processDirectory = fs::current_path();
         const compilerlib::CompileResult result =
-            compilerlib::compile({"-working-directory", project.string(), "-Iinc", "unit.c",
-                                  "main.c", "-o", "program", "-fno-such-flag"},
+            compilerlib::compile({"-working-directory", project.string(), "-c", "empty.s", "-o",
+                                  "empty.o", "-fno-such-flag"},
                                  compilerlib::OutputMode::ToFile, /*instrument=*/GetParam());
         const fs::path directoryAfter = fs::current_path();
         fs::current_path(processDirectory);
         EXPECT_FALSE(result.success);
         EXPECT_NE(result.diagnostics.find("unknown argument"), std::string::npos)
             << result.diagnostics;
-        EXPECT_FALSE(fs::exists(project / "program") || fs::exists(project / "program.exe"));
+        EXPECT_FALSE(fs::exists(project / "empty.o"));
         EXPECT_EQ(directoryAfter, processDirectory);
     }
 
