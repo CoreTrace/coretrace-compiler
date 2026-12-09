@@ -2406,6 +2406,25 @@ int once(int x) { return x; }
                                                                                         : "Bitcode";
                              });
 
+    // compileToModule takes a single -cc1 job too.
+    TEST_F(WorkingDirectoryTest, RefusedCompilationToAModuleLeavesTheProcessInItsDirectory)
+    {
+        const fs::path project = writeProject("project", 42);
+        const fs::path processDirectory = fs::current_path();
+        llvm::LLVMContext context;
+        const compilerlib::ModuleResult result = compilerlib::compileToModule(
+            {"-working-directory", project.string(), "-Iinc", "unit.c"}, context);
+        const fs::path directoryAfter = fs::current_path();
+        fs::current_path(processDirectory);
+        EXPECT_FALSE(result.success);
+        EXPECT_TRUE(result.module == nullptr);
+        EXPECT_NE(
+            result.diagnostics.find("in-memory output only supports a single compilation job"),
+            std::string::npos)
+            << result.diagnostics;
+        EXPECT_EQ(directoryAfter, processDirectory);
+    }
+
     // A relative directory is relative to the process's working directory, for the driver
     // and for the jobs it gives the option to.
     TEST_F(WorkingDirectoryTest, RelativeDirectoryIsRelativeToTheProcess)
