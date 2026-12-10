@@ -635,6 +635,36 @@ define void @overwritten() {
         EXPECT_EQ(calls[3]->getArgOperand(0), calls[2]);
     }
 
+    // The same, with `p` read once before the allocations, as `char *q = p;`: the variable is
+    // read, so neither allocation is released at once. Both are released before the return.
+    TEST_F(AutoFreeTest, AllocationsStoredIntoAVariableReadBeforeThemAreReleasedAtTheReturn)
+    {
+        instrument(R"(
+declare ptr @malloc(i64)
+
+define void @read_then_overwritten() {
+  %slot = alloca ptr
+  %copy = alloca ptr
+  store ptr null, ptr %slot
+  %old = load ptr, ptr %slot
+  store ptr %old, ptr %copy
+  %first = call ptr @malloc(i64 8)
+  store ptr %first, ptr %slot
+  %second = call ptr @malloc(i64 8)
+  store ptr %second, ptr %slot
+  ret void
+}
+)");
+        EXPECT_EQ(callees("read_then_overwritten"),
+                  (std::vector<std::string>{"__ct_malloc", "__ct_malloc", "__ct_autofree",
+                                            "__ct_autofree"}));
+        const std::vector<llvm::CallBase*> calls =
+            callsIn(*module_->getFunction("read_then_overwritten"));
+        ASSERT_EQ(calls.size(), 4u);
+        EXPECT_EQ(calls[2]->getArgOperand(0), calls[0]);
+        EXPECT_EQ(calls[3]->getArgOperand(0), calls[1]);
+    }
+
     // Clang marks a new-expression's operator new and delete calls builtin; before
     // optimization, the calls the pass tracks lose that mark. Aligned operator new is not
     // tracked, and keeps it.
