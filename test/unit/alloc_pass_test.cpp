@@ -609,6 +609,32 @@ done:
         EXPECT_EQ(calls[1]->getArgOperand(0), calls[0]);
     }
 
+    // Clang at -O0: `p = malloc(8);` twice, with `p` never read. Each allocation is released at
+    // once, the second as the first (#256).
+    TEST_F(AutoFreeTest, AllocationsStoredIntoAVariableNeverReadAreEachReleasedAtOnce)
+    {
+        instrument(R"(
+declare ptr @malloc(i64)
+
+define void @overwritten() {
+  %slot = alloca ptr
+  store ptr null, ptr %slot
+  %first = call ptr @malloc(i64 8)
+  store ptr %first, ptr %slot
+  %second = call ptr @malloc(i64 8)
+  store ptr %second, ptr %slot
+  ret void
+}
+)");
+        EXPECT_EQ(callees("overwritten"),
+                  (std::vector<std::string>{"__ct_malloc_unreachable", "__ct_autofree",
+                                            "__ct_malloc_unreachable", "__ct_autofree"}));
+        const std::vector<llvm::CallBase*> calls = callsIn(*module_->getFunction("overwritten"));
+        ASSERT_EQ(calls.size(), 4u);
+        EXPECT_EQ(calls[1]->getArgOperand(0), calls[0]);
+        EXPECT_EQ(calls[3]->getArgOperand(0), calls[2]);
+    }
+
     // Clang marks a new-expression's operator new and delete calls builtin; before
     // optimization, the calls the pass tracks lose that mark. Aligned operator new is not
     // tracked, and keeps it.
