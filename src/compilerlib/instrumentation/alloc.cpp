@@ -363,6 +363,8 @@ namespace compilerlib
                                               const char* reason, llvm::Value* value,
                                               llvm::Value* user = nullptr);
         CT_NODISCARD bool isAllocaDead(llvm::AllocaInst* alloca);
+        // The answers of isAllocaDead, for code that adds no use to a variable while it asks.
+        using DeadAllocas = llvm::DenseMap<const llvm::AllocaInst*, bool>;
 
         // The escape analysis runs before the allocator calls are rewritten, so the
         // alloca that receives posix_memalign's result is still passed to the raw
@@ -1277,7 +1279,19 @@ namespace compilerlib
             return true;
         }
 
-        CT_NODISCARD bool isEffectivelyUnused(llvm::Value* value, const llvm::DataLayout& layout)
+        // isAllocaDead walks the uses of the variable. Asked for each of N allocations stored
+        // into one variable, it walked the N stores N times (#256). While no use is added, the
+        // answer holds: it is kept in `known`.
+        CT_NODISCARD bool isAllocaDead(llvm::AllocaInst* alloca, DeadAllocas& known)
+        {
+            auto [entry, unknown] = known.try_emplace(alloca, false);
+            if (unknown)
+                entry->second = isAllocaDead(alloca);
+            return entry->second;
+        }
+
+        CT_NODISCARD bool isEffectivelyUnused(llvm::Value* value, const llvm::DataLayout& layout,
+                                              DeadAllocas& deadAllocas)
         {
             (void)layout;
 
@@ -1331,7 +1345,7 @@ namespace compilerlib
                             llvm::Value* dest = store->getPointerOperand()->stripPointerCasts();
                             if (auto* alloca = llvm::dyn_cast<llvm::AllocaInst>(dest))
                             {
-                                if (isAllocaDead(alloca))
+                                if (isAllocaDead(alloca, deadAllocas))
                                 {
                                     continue;
                                 }
@@ -1638,6 +1652,11 @@ namespace compilerlib
         llvm::SmallVector<llvm::CallBase*, 16> unusedResultCalls;
         llvm::DenseMap<const llvm::Function*, ReturnAllocKind> returnsOwned;
         llvm::SmallPtrSet<const llvm::Value*, 32> instantAutoFreeValues;
+        // Whether a variable is dead, asked for each call result stored into it. The collection of
+        // the sites and the release of the unused results below add no use to a variable, so an
+        // answer holds until they end (#256). After them, the releases at a return load the
+        // variable of a posix_memalign block, and the rewrite of its call asks again.
+        DeadAllocas deadAllocas;
 
         for (llvm::Function& func : module)
         {
@@ -1696,7 +1715,7 @@ namespace compilerlib
                             {
                                 mallocCalls.push_back(call);
                                 allocSites.push_back({call, nullptr, ReturnAllocKind::MallocLike});
-                                if (isEffectivelyUnused(call, layout))
+                                if (isEffectivelyUnused(call, layout, deadAllocas))
                                     instantAutoFreeValues.insert(call);
                             }
                             break;
@@ -1705,7 +1724,7 @@ namespace compilerlib
                             {
                                 callocCalls.push_back(call);
                                 allocSites.push_back({call, nullptr, ReturnAllocKind::MallocLike});
-                                if (isEffectivelyUnused(call, layout))
+                                if (isEffectivelyUnused(call, layout, deadAllocas))
                                     instantAutoFreeValues.insert(call);
                             }
                             break;
@@ -1733,7 +1752,7 @@ namespace compilerlib
                             {
                                 alignedAllocCalls.push_back(call);
                                 allocSites.push_back({call, nullptr, ReturnAllocKind::MallocLike});
-                                if (isEffectivelyUnused(call, layout))
+                                if (isEffectivelyUnused(call, layout, deadAllocas))
                                     instantAutoFreeValues.insert(call);
                             }
                             break;
@@ -1752,7 +1771,7 @@ namespace compilerlib
                         {
                             mmapCalls.push_back(call);
                             allocSites.push_back({call, nullptr, ReturnAllocKind::MmapLike});
-                            if (isEffectivelyUnused(call, layout))
+                            if (isEffectivelyUnused(call, layout, deadAllocas))
                                 instantAutoFreeValues.insert(call);
                         }
                         continue;
@@ -1771,7 +1790,7 @@ namespace compilerlib
                         {
                             sbrkCalls.push_back(call);
                             allocSites.push_back({call, nullptr, ReturnAllocKind::SbrkLike});
-                            if (isEffectivelyUnused(call, layout))
+                            if (isEffectivelyUnused(call, layout, deadAllocas))
                                 instantAutoFreeValues.insert(call);
                         }
                         continue;
@@ -1806,7 +1825,7 @@ namespace compilerlib
                         allocSites.push_back(
                             {call, nullptr,
                              isArray ? ReturnAllocKind::NewArrayLike : ReturnAllocKind::NewLike});
-                        if (isEffectivelyUnused(call, layout))
+                        if (isEffectivelyUnused(call, layout, deadAllocas))
                             instantAutoFreeValues.insert(call);
                         continue;
                     }
@@ -1836,7 +1855,7 @@ namespace compilerlib
                         }
                     }
 
-                    if (isEffectivelyUnused(call, layout))
+                    if (isEffectivelyUnused(call, layout, deadAllocas))
                     {
                         if (auto it = returnsOwned.find(callee); it != returnsOwned.end())
                         {
@@ -1852,7 +1871,7 @@ namespace compilerlib
 
         for (llvm::CallBase* call : unusedResultCalls)
         {
-            if (!isEffectivelyUnused(call, layout))
+            if (!isEffectivelyUnused(call, layout, deadAllocas))
                 continue;
             llvm::Function* callee = getCalledFunction(*call);
             ReturnAllocKind kind = ReturnAllocKind::None;
