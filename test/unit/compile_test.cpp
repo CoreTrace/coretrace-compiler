@@ -2561,6 +2561,19 @@ int once(int x) { return x; }
                                                                           : "DriverOnly";
                              });
 
+    // Where compilerlib runs the jobs, -### prints them as clang's driver does.
+    TEST_F(CompileTest, HashHashHashPrintsTheJobsOfAnInstrumentedCompilation)
+    {
+        ::testing::internal::CaptureStderr();
+        const compilerlib::CompileResult result = compilerlib::compile(
+            {"-###", "-c", writeSource("unit.c", "int value(void) { return 42; }\n"), "-o",
+             path("unit.o")},
+            compilerlib::OutputMode::ToFile, /*instrument=*/true);
+        const std::string printed = ::testing::internal::GetCapturedStderr();
+        EXPECT_TRUE(result.success) << result.diagnostics;
+        EXPECT_NE(printed.find("\"-cc1\""), std::string::npos) << printed;
+    }
+
     // A relative directory is relative to the process's working directory, for the driver
     // and for the jobs it gives the option to.
     TEST_F(WorkingDirectoryTest, RelativeDirectoryIsRelativeToTheProcess)
