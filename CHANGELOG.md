@@ -56,6 +56,8 @@ pull request.
   stored into a variable never read are each released at once, blocks returned by a function
   included; those stored into a variable read before them are released before the return; and
   each variable decides for the allocations stored into it (#274, #256).
+- `scripts/bench/instrument_time.py` also measures how the time of instrumentation grows with
+  the allocations of a function stored into one variable that it never reads (#274, #256).
 
 ## v0.13.0 (2026-11-17)
 
