@@ -2481,6 +2481,86 @@ int once(int x) { return x; }
         EXPECT_EQ(directoryAfter, processDirectory);
     }
 
+    // -### prints the jobs and runs none, also where compilerlib runs the jobs itself:
+    // instrumented, with --ct-optnone, to memory or to a module (#270).
+    class ListedJobsTest : public WorkingDirectoryTest,
+                           public ::testing::WithParamInterface<const char*>
+    {
+    };
+
+    TEST_P(ListedJobsTest, InstrumentedCompilationWritesNoObject)
+    {
+        const std::string object = path("unit.o");
+        const compilerlib::CompileResult result = compilerlib::compile(
+            {GetParam(), "-c", writeSource("unit.c", "int value(void) { return 42; }\n"), "-o",
+             object},
+            compilerlib::OutputMode::ToFile, /*instrument=*/true);
+        EXPECT_TRUE(result.success) << result.diagnostics;
+        EXPECT_FALSE(fs::exists(object));
+    }
+
+    // The link would run in the process's working directory, which does not move then, and
+    // write the program there: the compilation starts from a directory of the test's own.
+    TEST_P(ListedJobsTest, OptnoneLinkWritesNoProgram)
+    {
+        const fs::path project = writeProject("project", 42);
+        writeSource("project/main.c", "int value(void);\nint main(void) { return value(); }\n");
+        const fs::path launch = path("launch");
+        fs::create_directories(launch);
+        const fs::path processDirectory = fs::current_path();
+        fs::current_path(launch);
+        const compilerlib::CompileResult result =
+            compilerlib::compile({"-working-directory", project.string(), "-Iinc", "unit.c",
+                                  "main.c", "-o", "program", GetParam(), "--ct-optnone"},
+                                 compilerlib::OutputMode::ToFile);
+        const fs::path directoryAfter = fs::current_path();
+        fs::current_path(processDirectory);
+        EXPECT_TRUE(result.success) << result.diagnostics;
+        EXPECT_FALSE(fs::exists(project / "program") || fs::exists(project / "program.exe"));
+        EXPECT_FALSE(fs::exists(launch / "program") || fs::exists(launch / "program.exe"));
+        EXPECT_EQ(fs::canonical(directoryAfter), fs::canonical(launch));
+    }
+
+    TEST_P(ListedJobsTest, CompilationToMemoryGivesNoIR)
+    {
+        const compilerlib::CompileResult result =
+            compilerlib::compile({GetParam(), "-S", "-emit-llvm",
+                                  writeSource("unit.c", "int value(void) { return 42; }\n")},
+                                 compilerlib::OutputMode::ToMemory);
+        EXPECT_TRUE(result.success) << result.diagnostics;
+        EXPECT_EQ(result.llvmIR, "");
+    }
+
+    TEST_P(ListedJobsTest, CompilationToBitcodeInMemoryGivesNoBitcode)
+    {
+        const compilerlib::CompileResult result =
+            compilerlib::compile({GetParam(), "-c", "-emit-llvm",
+                                  writeSource("unit.c", "int value(void) { return 42; }\n")},
+                                 compilerlib::OutputMode::ToMemoryBitcode);
+        EXPECT_TRUE(result.success) << result.diagnostics;
+        EXPECT_EQ(result.llvmBitcode, "");
+    }
+
+    // A module needs a job that runs: the call fails, and says why.
+    TEST_P(ListedJobsTest, CompilationToAModuleFails)
+    {
+        llvm::LLVMContext context;
+        const compilerlib::ModuleResult result = compilerlib::compileToModule(
+            {GetParam(), "-S", "-emit-llvm",
+             writeSource("unit.c", "int value(void) { return 42; }\n")},
+            context);
+        EXPECT_FALSE(result.success);
+        EXPECT_TRUE(result.module == nullptr);
+        EXPECT_NE(result.diagnostics.find("a module needs a job that runs"), std::string::npos)
+            << result.diagnostics;
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Options, ListedJobsTest, ::testing::Values("-###"),
+                             [](const ::testing::TestParamInfo<const char*>& info) {
+                                 return std::string(info.param) == "-###" ? "HashHashHash"
+                                                                          : "DriverOnly";
+                             });
+
     // A relative directory is relative to the process's working directory, for the driver
     // and for the jobs it gives the option to.
     TEST_F(WorkingDirectoryTest, RelativeDirectoryIsRelativeToTheProcess)
