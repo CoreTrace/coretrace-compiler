@@ -50,6 +50,13 @@ pull request.
   that returns its allocation 29 ms instead of 8.7 s; the instrumented IR is the same
   (#274, #256).
 
+### Tests and CI
+
+- Tests of the allocation pass check the releases of allocations stored into one variable: those
+  stored into a variable never read are each released at once, blocks returned by a function
+  included; those stored into a variable read before them are released before the return; and
+  each variable decides for the allocations stored into it (#274, #256).
+
 ## v0.13.0 (2026-11-17)
 
 compilerlib compiles from several threads at once: each compilation has a working directory of
