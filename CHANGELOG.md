@@ -39,6 +39,17 @@ pull request.
   driver. So did a compilation with `-fdriver-only`, whose jobs Clang's driver only logs. A
   compilation that links or assembles still moves the process, as clang does (#271, #267).
 
+### Performance
+
+- **Allocations stored into one variable.** At -O0, the allocation pass took time quadratic in
+  the allocations stored into one local variable that the function never reads, or reads only
+  before them: for each of them, it walked all the uses of the variable again to find out
+  whether the variable is read. It now keeps the answer for each variable while it collects the
+  allocation sites and releases the unused results. On macOS arm64 with LLVM 20, instrumenting
+  32,000 such allocations at -O0 takes 50 ms instead of 4.1 s, and 32,000 calls of a function
+  that returns its allocation 29 ms instead of 8.7 s; the instrumented IR is the same
+  (#274, #256).
+
 ## v0.13.0 (2026-11-17)
 
 compilerlib compiles from several threads at once: each compilation has a working directory of
