@@ -37,11 +37,11 @@ namespace compilerlib
     /// relative `<dir>` to the process's working directory, which stays where it is. A
     /// compilation that runs a job as a program of its own, as linking and assembling do, moves
     /// the whole process to `<dir>` instead, as clang does, and leaves it there. One that runs no
-    /// job, refused or only printed by clang's driver, leaves the process where it is. `-###` is
-    /// an exception: it leaves the process where it is in every mode, but only clang's driver
-    /// then just prints the jobs. Compiled instrumented, to memory or with `--ct-optnone`, the
-    /// jobs still run, and a link among them writes a relative output in the process's working
-    /// directory.
+    /// job, refused or only printed, leaves the process where it is. In every mode, `-###`
+    /// prints the jobs and `-fdriver-only` logs them, as clang's driver does, and neither runs
+    /// any: the jobs write no output, such as an object or an executable, and the output in
+    /// memory is empty. With `-fdriver-only`, the driver still writes a file that `-MJ` asks
+    /// for.
     ///
     /// Compilations may run from several threads at once. A compilation that moves the process
     /// must not run while another compilation of the process does, nor one that passes an

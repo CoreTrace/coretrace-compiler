@@ -27,7 +27,8 @@ namespace compilerlib
     /// host that works on the module itself: it is neither written as text or bitcode nor read
     /// back. `args` are those of an LLVM IR compilation, `-S -emit-llvm` or `-c -emit-llvm`;
     /// the output file is not written, and the other files the arguments ask for, such as a
-    /// dependency file, are. With `instrument`, the module is the instrumented one.
+    /// dependency file, are. With `instrument`, the module is the instrumented one. `-###` and
+    /// `-fdriver-only` run no job: the call then fails, with no module.
     ///
     /// Code generation sets options of `context` as it does with clang, except whether value
     /// names are discarded, which is restored: modules read into `context` later keep theirs.
