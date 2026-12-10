@@ -5,7 +5,9 @@
 A generated C function writes each element of an array through one pointer, at -O0, where each
 write loads the pointer back from its variable: the pointer is either returned by a call
 (malloc) or a parameter. Another allocates blocks that stay in the function, in the block of its
-return, before which the allocation pass releases each of them. Each is compiled with
+return, before which the allocation pass releases each of them. A last stores all its allocations
+into one variable that it never reads, as `p = malloc(16);` repeated: the pass releases each of
+them at once. Each is compiled with
 --instrument and -ftime-trace, several times; the table gives the median time of CoreTrace's
 instrumentation, and how much it grew from the previous size. With sizes that double, about x2
 is linear; about x4, quadratic. Informational: no threshold is enforced.
@@ -46,11 +48,21 @@ def allocation_source(size):
     )
 
 
+def variable_source(size):
+    allocations = "    p = malloc(16);\n" * size
+    return (
+        "extern void *malloc(unsigned long);\n\n"
+        "int f(void)\n{\n"
+        f"    char *p = 0;\n{allocations}    return 0;\n}}\n"
+    )
+
+
 # Name, source of a function of `size` writes or allocations.
 FUNCTIONS = [
     ("writes through a pointer returned by a call", call_source),
     ("writes through a pointer parameter", parameter_source),
     ("allocations released at the return", allocation_source),
+    ("allocations stored into one variable never read", variable_source),
 ]
 
 
