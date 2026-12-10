@@ -1622,6 +1622,10 @@ namespace compilerlib
         moduleResult.diagnostics = std::move(result.diagnostics);
         if (moduleResult.success)
             moduleResult.module = std::move(ctx.module);
+        else if (result.success)
+            // No job ran: -### printed the jobs (#270).
+            moduleResult.diagnostics = mergeDiagnostics(
+                moduleResult.diagnostics, "a module needs a job that runs: -### runs none");
         return moduleResult;
     }
 
