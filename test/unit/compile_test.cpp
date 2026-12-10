@@ -2481,8 +2481,9 @@ int once(int x) { return x; }
         EXPECT_EQ(directoryAfter, processDirectory);
     }
 
-    // -### prints the jobs and runs none, also where compilerlib runs the jobs itself:
-    // instrumented, with --ct-optnone, to memory or to a module (#270).
+    // -### prints the jobs and -fdriver-only logs them, and neither runs any, also where
+    // compilerlib runs the jobs itself: instrumented, with --ct-optnone, to memory or to a
+    // module (#270).
     class ListedJobsTest : public WorkingDirectoryTest,
                            public ::testing::WithParamInterface<const char*>
     {
@@ -2555,7 +2556,7 @@ int once(int x) { return x; }
             << result.diagnostics;
     }
 
-    INSTANTIATE_TEST_SUITE_P(Options, ListedJobsTest, ::testing::Values("-###"),
+    INSTANTIATE_TEST_SUITE_P(Options, ListedJobsTest, ::testing::Values("-###", "-fdriver-only"),
                              [](const ::testing::TestParamInfo<const char*>& info) {
                                  return std::string(info.param) == "-###" ? "HashHashHash"
                                                                           : "DriverOnly";
