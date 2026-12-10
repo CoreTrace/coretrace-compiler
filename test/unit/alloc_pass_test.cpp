@@ -665,6 +665,44 @@ define void @read_then_overwritten() {
         EXPECT_EQ(calls[3]->getArgOperand(0), calls[1]);
     }
 
+    // Clang at -O0: `p = malloc(8); q = malloc(8);` twice, then `q[0] = 1;`, with `p` never
+    // read. The allocations stored into `p` are released at once, those stored into `q` before
+    // the return.
+    TEST_F(AutoFreeTest, EachVariableDecidesTheReleaseOfTheAllocationsStoredIntoIt)
+    {
+        instrument(R"(
+declare ptr @malloc(i64)
+
+define void @two_variables() {
+  %p = alloca ptr
+  %q = alloca ptr
+  %first = call ptr @malloc(i64 8)
+  store ptr %first, ptr %p
+  %second = call ptr @malloc(i64 8)
+  store ptr %second, ptr %q
+  %third = call ptr @malloc(i64 8)
+  store ptr %third, ptr %p
+  %fourth = call ptr @malloc(i64 8)
+  store ptr %fourth, ptr %q
+  %last = load ptr, ptr %q
+  %byte = getelementptr inbounds i8, ptr %last, i64 0
+  store i8 1, ptr %byte
+  ret void
+}
+)");
+        EXPECT_EQ(
+            callees("two_variables"),
+            (std::vector<std::string>{"__ct_malloc_unreachable", "__ct_autofree", "__ct_malloc",
+                                      "__ct_malloc_unreachable", "__ct_autofree", "__ct_malloc",
+                                      "__ct_autofree", "__ct_autofree"}));
+        const std::vector<llvm::CallBase*> calls = callsIn(*module_->getFunction("two_variables"));
+        ASSERT_EQ(calls.size(), 8u);
+        EXPECT_EQ(calls[1]->getArgOperand(0), calls[0]);
+        EXPECT_EQ(calls[4]->getArgOperand(0), calls[3]);
+        EXPECT_EQ(calls[6]->getArgOperand(0), calls[2]);
+        EXPECT_EQ(calls[7]->getArgOperand(0), calls[5]);
+    }
+
     // Clang marks a new-expression's operator new and delete calls builtin; before
     // optimization, the calls the pass tracks lose that mark. Aligned operator new is not
     // tracked, and keeps it.
