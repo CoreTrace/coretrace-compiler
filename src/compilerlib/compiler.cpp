@@ -1526,9 +1526,14 @@ namespace compilerlib
                         {}};
 
             // Plain file output runs the jobs as clang's driver does; the other modes run the
-            // -cc1 jobs here and the others, such as the link, as programs.
-            const bool driverExecutes = !ctx.instrument && ctx.mode == OutputMode::ToFile &&
-                                        !ctx.runtimeConfig.optnone_enabled;
+            // -cc1 jobs here and the others, such as the link, as programs. -### prints the jobs
+            // and runs none: clang's driver does that, in Driver::ExecuteCompilation, whatever
+            // the mode (#270).
+            const llvm::opt::DerivedArgList& compArgs = comp->getArgs();
+            const bool runsNoJob = compArgs.hasArg(clang_compat::options::OPT__HASH_HASH_HASH);
+            const bool driverExecutes =
+                runsNoJob || (!ctx.instrument && ctx.mode == OutputMode::ToFile &&
+                              !ctx.runtimeConfig.optnone_enabled);
 
             // Where compilerlib runs the jobs, it checks them, and the driver's errors, before any
             // of them runs and before the process moves (#267): a refused compilation leaves the
@@ -1551,14 +1556,11 @@ namespace compilerlib
             // of this process. With -working-directory, the process moves to that directory
             // before such jobs run, as clang does, and stays there: the compilation changes the
             // working directory of the whole process, so it must not run while another
-            // compilation of the process does. It does not move with -###, which only prints the
-            // jobs where clang's driver runs them, though compilerlib's own runner still runs
-            // them, nor after an error of the driver's, as clang's driver then runs no job, nor
-            // with -fdriver-only, with which clang's driver only logs the jobs.
-            const llvm::opt::DerivedArgList& compArgs = comp->getArgs();
+            // compilation of the process does. It does not move with -###, nor after an error of
+            // the driver's, as clang's driver then runs no job, nor with -fdriver-only, with which
+            // clang's driver only logs the jobs.
             if (!ctx.working_directory.empty() && !allJobsRunInProcess(*comp, driverExecutes) &&
-                !diags->hasErrorOccurred() &&
-                !compArgs.hasArg(clang_compat::options::OPT__HASH_HASH_HASH) &&
+                !diags->hasErrorOccurred() && !runsNoJob &&
                 !(driverExecutes && compArgs.hasArg(clang_compat::options::OPT_fdriver_only)))
             {
                 if (const std::error_code ec =
