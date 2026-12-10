@@ -22,6 +22,13 @@ pull request.
   clang and a plain compilation to a file fail. This includes an option of GCC's that Clang
   rejects, such as `-fno-var-tracking-assignments`. A driver warning, such as an unused argument,
   lets the compilation go on (#268, #264).
+- **`-###` and `-fdriver-only` run no job in every mode.** Where compilerlib runs the jobs
+  itself, with `--instrument`, with `--ct-optnone`, to memory or to a module (`compileToModule`),
+  it ran them: it wrote the object, gave the IR or the module, and linked, with `-###` in the
+  process's working directory rather than in the one of `-working-directory`. As with clang,
+  `-###` now prints the jobs and `-fdriver-only` logs them, and neither runs any: the output in
+  memory is empty, and `compileToModule` fails, with no module. With `-fdriver-only`, the driver
+  still writes a file that `-MJ` asks for (#272, #270).
 
 ### Fixes
 
