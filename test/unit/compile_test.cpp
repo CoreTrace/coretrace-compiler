@@ -2369,9 +2369,117 @@ int once(int x) { return x; }
         EXPECT_FALSE(stray);
     }
 
+    // After an error of the driver's, no job runs (#264), not even the assembler, which runs as a
+    // program of its own, as a link does, and needs no runtime when instrumented: the process
+    // stays where it is, whether the driver or compilerlib runs the jobs (#267).
+    TEST_P(WorkingDirectoryOutputTest, CompilationWithADriverErrorLeavesTheProcessInItsDirectory)
+    {
+        writeSource("project/empty.s", "");
+        const fs::path project = path("project");
+        const fs::path processDirectory = fs::current_path();
+        const compilerlib::CompileResult result =
+            compilerlib::compile({"-working-directory", project.string(), "-c", "empty.s", "-o",
+                                  "empty.o", "-fno-such-flag"},
+                                 compilerlib::OutputMode::ToFile, /*instrument=*/GetParam());
+        const fs::path directoryAfter = fs::current_path();
+        fs::current_path(processDirectory);
+        EXPECT_FALSE(result.success);
+        EXPECT_NE(result.diagnostics.find("unknown argument"), std::string::npos)
+            << result.diagnostics;
+        EXPECT_FALSE(fs::exists(project / "empty.o"));
+        EXPECT_EQ(directoryAfter, processDirectory);
+    }
+
     INSTANTIATE_TEST_SUITE_P(Instrumentation, WorkingDirectoryOutputTest, ::testing::Bool(),
                              [](const ::testing::TestParamInfo<bool>& info)
                              { return info.param ? "Instrumented" : "Plain"; });
+
+    // Output in memory takes a single -cc1 job: a source compiled without -c or -S, which a link
+    // would follow, is refused before any job runs, and leaves the process where it is, though
+    // the link would have moved it (#267).
+    class WorkingDirectoryRefusalTest
+        : public WorkingDirectoryTest,
+          public ::testing::WithParamInterface<compilerlib::OutputMode>
+    {
+    };
+
+    TEST_P(WorkingDirectoryRefusalTest, RefusedCompilationLeavesTheProcessInItsDirectory)
+    {
+        const fs::path project = writeProject("project", 42);
+        const fs::path processDirectory = fs::current_path();
+        const compilerlib::CompileResult result = compilerlib::compile(
+            {"-working-directory", project.string(), "-Iinc", "unit.c"}, GetParam());
+        const fs::path directoryAfter = fs::current_path();
+        fs::current_path(processDirectory);
+        EXPECT_FALSE(result.success);
+        EXPECT_NE(
+            result.diagnostics.find("in-memory output only supports a single compilation job"),
+            std::string::npos)
+            << result.diagnostics;
+        EXPECT_EQ(directoryAfter, processDirectory);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(InMemory, WorkingDirectoryRefusalTest,
+                             ::testing::Values(compilerlib::OutputMode::ToMemory,
+                                               compilerlib::OutputMode::ToMemoryBitcode),
+                             [](const ::testing::TestParamInfo<compilerlib::OutputMode>& info) {
+                                 return info.param == compilerlib::OutputMode::ToMemory ? "IR"
+                                                                                        : "Bitcode";
+                             });
+
+    // compileToModule takes a single -cc1 job too.
+    TEST_F(WorkingDirectoryTest, RefusedCompilationToAModuleLeavesTheProcessInItsDirectory)
+    {
+        const fs::path project = writeProject("project", 42);
+        const fs::path processDirectory = fs::current_path();
+        llvm::LLVMContext context;
+        const compilerlib::ModuleResult result = compilerlib::compileToModule(
+            {"-working-directory", project.string(), "-Iinc", "unit.c"}, context);
+        const fs::path directoryAfter = fs::current_path();
+        fs::current_path(processDirectory);
+        EXPECT_FALSE(result.success);
+        EXPECT_TRUE(result.module == nullptr);
+        EXPECT_NE(
+            result.diagnostics.find("in-memory output only supports a single compilation job"),
+            std::string::npos)
+            << result.diagnostics;
+        EXPECT_EQ(directoryAfter, processDirectory);
+    }
+
+    // With -fdriver-only, clang's driver only logs the jobs, as it only prints them with -###:
+    // no job runs, and the process stays where it is (#267).
+    TEST_F(WorkingDirectoryTest, DriverOnlyCompilationLeavesTheProcessInItsDirectory)
+    {
+        const fs::path project = writeProject("project", 42);
+        writeSource("project/main.c", "int value(void);\nint main(void) { return value(); }\n");
+        const fs::path processDirectory = fs::current_path();
+        const compilerlib::CompileResult result =
+            compilerlib::compile({"-working-directory", project.string(), "-Iinc", "unit.c",
+                                  "main.c", "-o", "program", "-fdriver-only"},
+                                 compilerlib::OutputMode::ToFile);
+        const fs::path directoryAfter = fs::current_path();
+        fs::current_path(processDirectory);
+        EXPECT_TRUE(result.success) << result.diagnostics;
+        EXPECT_FALSE(fs::exists(project / "program") || fs::exists(project / "program.exe"));
+        EXPECT_EQ(directoryAfter, processDirectory);
+    }
+
+    // Where clang's driver runs the jobs, -### only prints them: the process stays where it is.
+    TEST_F(WorkingDirectoryTest, PrintedCompilationLeavesTheProcessInItsDirectory)
+    {
+        const fs::path project = writeProject("project", 42);
+        writeSource("project/main.c", "int value(void);\nint main(void) { return value(); }\n");
+        const fs::path processDirectory = fs::current_path();
+        const compilerlib::CompileResult result =
+            compilerlib::compile({"-working-directory", project.string(), "-Iinc", "unit.c",
+                                  "main.c", "-o", "program", "-###"},
+                                 compilerlib::OutputMode::ToFile);
+        const fs::path directoryAfter = fs::current_path();
+        fs::current_path(processDirectory);
+        EXPECT_TRUE(result.success) << result.diagnostics;
+        EXPECT_FALSE(fs::exists(project / "program") || fs::exists(project / "program.exe"));
+        EXPECT_EQ(directoryAfter, processDirectory);
+    }
 
     // A relative directory is relative to the process's working directory, for the driver
     // and for the jobs it gives the option to.

@@ -1530,13 +1530,36 @@ namespace compilerlib
             const bool driverExecutes = !ctx.instrument && ctx.mode == OutputMode::ToFile &&
                                         !ctx.runtimeConfig.optnone_enabled;
 
+            // Where compilerlib runs the jobs, it checks them, and the driver's errors, before any
+            // of them runs and before the process moves (#267): a refused compilation leaves the
+            // process where it is.
+            JobPlan plan;
+            if (!driverExecutes)
+            {
+                plan = buildJobPlan(*comp);
+                if (!validateJobPlan(plan, ctx.mode, error))
+                    return {false, std::move(error), {}};
+
+                // The driver reported an error as it built the compilation, such as a working
+                // directory it could not move to. clang runs no job then, in
+                // Driver::ExecuteCompilation, which compilerlib's runner stands in for (#264).
+                if (diags->hasErrorOccurred())
+                    return {false, std::move(ctx.dc.message), {}};
+            }
+
             // A program, such as the linker or the assembler, starts in the working directory
             // of this process. With -working-directory, the process moves to that directory
             // before such jobs run, as clang does, and stays there: the compilation changes the
             // working directory of the whole process, so it must not run while another
-            // compilation of the process does. -### only prints the jobs.
+            // compilation of the process does. It does not move with -###, which only prints the
+            // jobs where clang's driver runs them, though compilerlib's own runner still runs
+            // them, nor after an error of the driver's, as clang's driver then runs no job, nor
+            // with -fdriver-only, with which clang's driver only logs the jobs.
+            const llvm::opt::DerivedArgList& compArgs = comp->getArgs();
             if (!ctx.working_directory.empty() && !allJobsRunInProcess(*comp, driverExecutes) &&
-                !comp->getArgs().hasArg(clang_compat::options::OPT__HASH_HASH_HASH))
+                !diags->hasErrorOccurred() &&
+                !compArgs.hasArg(clang_compat::options::OPT__HASH_HASH_HASH) &&
+                !(driverExecutes && compArgs.hasArg(clang_compat::options::OPT_fdriver_only)))
             {
                 if (const std::error_code ec =
                         llvm::sys::fs::set_current_path(ctx.working_directory))
@@ -1548,16 +1571,6 @@ namespace compilerlib
 
             if (driverExecutes)
                 return runNonInstrumentedCompilation(ctx, driver, *comp);
-
-            JobPlan plan = buildJobPlan(*comp);
-            if (!validateJobPlan(plan, ctx.mode, error))
-                return {false, std::move(error), {}};
-
-            // The driver reported an error as it built the compilation, such as a working
-            // directory it could not move to. clang runs no job then, in
-            // Driver::ExecuteCompilation, which the modes below stand in for (#264).
-            if (diags->hasErrorOccurred())
-                return {false, std::move(ctx.dc.message), {}};
 
             if (!ctx.dc.message.empty())
             {
