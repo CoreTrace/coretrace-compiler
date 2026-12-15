@@ -70,12 +70,12 @@ changes), which makes this a minor release.
 - `scripts/bench/instrument_time.py` also measures how the time of instrumentation grows with
   the allocations of a function stored into one variable that it never reads (#274, #256).
 - Unit tests of `compile` and `compileToModule` check that a compilation in memory, to bitcode in
-  memory, with `--instrument` or to a module fails after an error of Clang's driver, and goes on
-  after a driver warning (#268, #264); that a compilation refused, printed or only logged leaves
-  the process in its directory (#271, #267); and that with `-###` or `-fdriver-only`, an
-  instrumented compilation writes no object, a link with `--ct-optnone` no program, a compilation
-  to memory gives no output and one to a module fails, while `-###` prints the jobs of an
-  instrumented compilation (#272, #270).
+  memory, with `--instrument` or to a module fails after an error of Clang's driver, and that a
+  compilation to IR text in memory goes on after a driver warning (#268, #264); that a
+  compilation refused, printed or only logged leaves the process in its directory (#271, #267);
+  and that with `-###` or `-fdriver-only`, an instrumented compilation writes no object, a link
+  with `--ct-optnone` no program, a compilation to memory gives no output and one to a module
+  fails, while `-###` prints the jobs of an instrumented compilation (#272, #270).
 
 ### Known issues
 
