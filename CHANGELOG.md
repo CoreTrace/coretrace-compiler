@@ -12,7 +12,7 @@ From v0.8.0 on, each release also has detailed notes on the
 [releases page](https://github.com/CoreTrace/coretrace-compiler/releases), citing every
 pull request.
 
-## v0.14.0 (2026-12-15)
+## v0.14.0 (2026-12-16)
 
 compilerlib follows Clang's driver in every mode. A compilation to memory, to a module or with
 `--instrument` fails after an error of the driver, as clang does, and `-###` and `-fdriver-only`
