@@ -84,8 +84,8 @@ changes), which makes this a minor release.
 - With `--ct-autofree`, a block that `posix_memalign` allocates is never released when it is
   written through its pointer (#258), and is released at the return rather than after the call
   when it is never read (#259).
-- With `--ct-autofree`, a block that a function writes through `*p` is not released before the
-  function returns, where one written through `p[0]` is (#273).
+- With `--ct-autofree` at -O0, a block that a function writes through `*p` is not released before
+  the function returns, where one written through `p[0]` is (#273).
 - On Windows, code of a DLL that runs after the terminator of its copy of the runtime, and goes
   through that copy, leaves memory allocated once `FreeLibrary` has unloaded the DLL (#227).
 
