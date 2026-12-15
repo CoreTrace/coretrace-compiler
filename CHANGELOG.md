@@ -12,7 +12,18 @@ From v0.8.0 on, each release also has detailed notes on the
 [releases page](https://github.com/CoreTrace/coretrace-compiler/releases), citing every
 pull request.
 
-## Unreleased
+## v0.14.0 (2026-12-15)
+
+compilerlib follows Clang's driver in every mode. A compilation to memory, to a module or with
+`--instrument` fails after an error of the driver, as clang does, and `-###` and `-fdriver-only`
+run no job. With `-working-directory`, a compilation that runs no job leaves the process where it
+is. At -O0, the allocation pass no longer takes a time quadratic in the allocations stored into
+one local variable.
+
+The `cc` options and the runtime ABI are those of 0.13.0, and the runtime is unchanged: objects
+instrumented by 0.13.0 link with the 0.14.0 runtime, and the other way round. The compilerlib API
+keeps its signatures. Two behaviours of `compile` and `compileToModule` change (see Behaviour
+changes), which makes this a minor release.
 
 ### Behaviour changes
 
