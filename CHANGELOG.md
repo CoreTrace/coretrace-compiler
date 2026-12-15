@@ -77,6 +77,18 @@ changes), which makes this a minor release.
   to memory gives no output and one to a module fails, while `-###` prints the jobs of an
   instrumented compilation (#272, #270).
 
+### Known issues
+
+- With `-working-directory` and CodeView debug information, the name of the object recorded in
+  the debug information is a path in the process's working directory (#266).
+- With `--ct-autofree`, a block that `posix_memalign` allocates is never released when it is
+  written through its pointer (#258), and is released at the return rather than after the call
+  when it is never read (#259).
+- With `--ct-autofree`, a block that a function writes through `*p` is not released before the
+  function returns, where one written through `p[0]` is (#273).
+- On Windows, code of a DLL that runs after the terminator of its copy of the runtime, and goes
+  through that copy, leaves memory allocated once `FreeLibrary` has unloaded the DLL (#227).
+
 ## v0.13.0 (2026-11-17)
 
 compilerlib compiles from several threads at once: each compilation has a working directory of
