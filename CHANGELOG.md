@@ -12,7 +12,18 @@ From v0.8.0 on, each release also has detailed notes on the
 [releases page](https://github.com/CoreTrace/coretrace-compiler/releases), citing every
 pull request.
 
-## Unreleased
+## v0.14.0 (2026-12-16)
+
+compilerlib follows Clang's driver in every mode. A compilation to memory, to a module or with
+`--instrument` fails after an error of the driver, as clang does, and `-###` and `-fdriver-only`
+run no job. With `-working-directory`, a compilation that runs no job leaves the process where it
+is. At -O0, the allocation pass no longer takes a time quadratic in the allocations stored into
+one local variable.
+
+The `cc` options and the runtime ABI are those of 0.13.0, and the runtime is unchanged: objects
+instrumented by 0.13.0 link with the 0.14.0 runtime, and the other way round. The compilerlib API
+keeps its signatures. Two behaviours of `compile` and `compileToModule` change (see Behaviour
+changes), which makes this a minor release.
 
 ### Behaviour changes
 
@@ -58,6 +69,25 @@ pull request.
   each variable decides for the allocations stored into it (#274, #256).
 - `scripts/bench/instrument_time.py` also measures how the time of instrumentation grows with
   the allocations of a function stored into one variable that it never reads (#274, #256).
+- Unit tests of `compile` and `compileToModule` check that a compilation in memory, to bitcode in
+  memory, with `--instrument` or to a module fails after an error of Clang's driver, and that a
+  compilation to IR text in memory goes on after a driver warning (#268, #264); that a
+  compilation refused, printed or only logged leaves the process in its directory (#271, #267);
+  and that with `-###` or `-fdriver-only`, an instrumented compilation writes no object, a link
+  with `--ct-optnone` no program, a compilation to memory gives no output and one to a module
+  fails, while `-###` prints the jobs of an instrumented compilation (#272, #270).
+
+### Known issues
+
+- With `-working-directory` and CodeView debug information, the name of the object recorded in
+  the debug information is a path in the process's working directory (#266).
+- With `--ct-autofree`, a block that `posix_memalign` allocates is never released when it is
+  written through its pointer (#258), and is released at the return rather than after the call
+  when it is never read (#259).
+- With `--ct-autofree` at -O0, a block that a function writes through `*p` is not released before
+  the function returns, where one written through `p[0]` is (#273).
+- On Windows, code of a DLL that runs after the terminator of its copy of the runtime, and goes
+  through that copy, leaves memory allocated once `FreeLibrary` has unloaded the DLL (#227).
 
 ## v0.13.0 (2026-11-17)
 
