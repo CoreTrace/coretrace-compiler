@@ -6,6 +6,7 @@
 //
 //   compile_bench load  --compdb FILE --mode MODE --tmp DIR --out FILE [--treatment T] [--jobs N]
 //                       [--consumer] [--debug FLAG] [--discard-value-names] [--time-trace-dir DIR]
+//   compile_bench fixed --source FILE --kind KIND --iterations N --tmp DIR --out FILE
 //
 // load compiles every source of a compile database (directory, file and the arguments the
 // analyzer keeps: no compiler, output, dependency file or source), as coretrace-stack-analyzer
@@ -20,10 +21,30 @@
 // value), clone (CloneModule, then the compiled module is dropped).
 // --consumer then works on every module, on one thread, as a stand-in for an analysis: dominator
 // tree, loops, scalar evolution and memory SSA of each function, the users of each value.
+//
+// fixed times one kind of step, --iterations times in one process, on one small source:
+//   driver           Clang's driver builds the compilation, in this process; nothing runs
+//   cc1              the -cc1 job of that compilation, in this process, bitcode to memory
+//   compile-file     compilerlib::compile, ToFile
+//   compile-bitcode  compilerlib::compile, ToMemoryBitcode
+//   compile-module   compilerlib::compileToModule, in a new context
+//   spawn-true       a process that does nothing
+//   spawn-cc1        clang -cc1 with the job's arguments, as a process
+//   spawn-driver     clang with the arguments, as a process
 
 #include "compilerlib/compile_module.hpp"
 #include "compilerlib/compiler.h"
+#include "compilerlib/toolchain.hpp"
 
+#include <clang/Basic/Diagnostic.h>
+#include <clang/Basic/DiagnosticIDs.h>
+#include <clang/Basic/DiagnosticOptions.h>
+#include <clang/CodeGen/CodeGenAction.h>
+#include <clang/Driver/Compilation.h>
+#include <clang/Driver/Driver.h>
+#include <clang/Driver/Job.h>
+#include <clang/Frontend/CompilerInstance.h>
+#include <clang/Frontend/CompilerInvocation.h>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/Analysis/MemorySSA.h>
@@ -40,6 +61,8 @@
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SHA256.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/VirtualFileSystem.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 
@@ -47,18 +70,24 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
+#include <spawn.h>
 #include <string>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <thread>
 #include <vector>
 
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
+
+extern char** environ;
 
 namespace
 {
@@ -653,6 +682,197 @@ namespace
         return 0;
     }
 
+    // ---- fixed --------------------------------------------------------------------------------
+
+    void initializeTargets()
+    {
+        llvm::InitializeAllTargetInfos();
+        llvm::InitializeAllTargets();
+        llvm::InitializeAllTargetMCs();
+        llvm::InitializeAllAsmParsers();
+        llvm::InitializeAllAsmPrinters();
+    }
+
+    std::vector<const char*> pointersTo(const std::vector<std::string>& strings)
+    {
+        std::vector<const char*> pointers;
+        for (const std::string& value : strings)
+            pointers.push_back(value.c_str());
+        return pointers;
+    }
+
+    struct QuietDiagnostics
+    {
+        clang::IgnoringDiagConsumer consumer;
+        clang::DiagnosticsEngine engine{llvm::makeIntrusiveRefCnt<clang::DiagnosticIDs>(),
+                                        llvm::makeIntrusiveRefCnt<clang::DiagnosticOptions>(),
+                                        &consumer, /*ShouldOwnClient=*/false};
+    };
+
+    // Clang's driver, as compilerlib creates it, building the compilation of driverArgs; with
+    // cc1Args, the arguments of its -cc1 job are copied there.
+    bool buildCompilation(const std::vector<std::string>& driverArgs,
+                          std::vector<std::string>* cc1Args)
+    {
+        QuietDiagnostics diagnostics;
+        clang::driver::Driver driver(driverArgs.front(), LLVM_DEFAULT_TARGET_TRIPLE,
+                                     diagnostics.engine, "cc", llvm::vfs::getRealFileSystem());
+        driver.setCheckInputsExist(false);
+        const std::vector<const char*> argv = pointersTo(driverArgs);
+        std::unique_ptr<clang::driver::Compilation> compilation(driver.BuildCompilation(argv));
+        if (!compilation || diagnostics.engine.hasErrorOccurred())
+            return false;
+        if (!cc1Args)
+            return true;
+        for (const clang::driver::Command& job : compilation->getJobs())
+        {
+            const llvm::opt::ArgStringList& arguments = job.getArguments();
+            if (!arguments.empty() && llvm::StringRef(arguments.front()) == "-cc1")
+            {
+                cc1Args->assign(arguments.begin(), arguments.end());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The -cc1 job in this process, with the bitcode written to memory, as compilerlib's
+    // ToMemoryBitcode runs it, without compilerlib around it.
+    bool runCc1(const std::vector<std::string>& cc1Args, std::string& bitcode)
+    {
+        QuietDiagnostics diagnostics;
+        auto invocation = std::make_shared<clang::CompilerInvocation>();
+        if (!clang::CompilerInvocation::CreateFromArgs(*invocation, pointersTo(cc1Args),
+                                                       diagnostics.engine))
+            return false;
+        clang::CompilerInstance instance;
+        instance.setInvocation(std::move(invocation));
+        clang::IgnoringDiagConsumer consumer;
+        instance.createDiagnostics(*llvm::vfs::getRealFileSystem(), &consumer,
+                                   /*ShouldOwnClient=*/false);
+        instance.getFrontendOpts().DisableFree = false;
+        instance.getCodeGenOpts().DisableFree = false;
+        llvm::SmallString<0> buffer;
+        instance.setOutputStream(std::make_unique<llvm::raw_svector_ostream>(buffer));
+        clang::EmitBCAction action;
+        const bool ok =
+            instance.ExecuteAction(action) && !instance.getDiagnostics().hasErrorOccurred();
+        bitcode.assign(buffer.begin(), buffer.end());
+        return ok;
+    }
+
+    bool spawnAndWait(const std::vector<std::string>& argv)
+    {
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+        std::vector<char*> pointers;
+        for (const std::string& value : argv)
+            pointers.push_back(const_cast<char*>(value.c_str()));
+        pointers.push_back(nullptr);
+        pid_t pid = 0;
+        const int spawned =
+            posix_spawnp(&pid, pointers.front(), &actions, nullptr, pointers.data(), environ);
+        posix_spawn_file_actions_destroy(&actions);
+        if (spawned != 0)
+            return false;
+        int status = 0;
+        if (waitpid(pid, &status, 0) != pid)
+            return false;
+        return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+
+    int fixedCommand(const Options& options)
+    {
+        const std::string kind = options.require("kind");
+        const int iterations = std::stoi(options.require("iterations"));
+        const std::vector<std::string> args{"-c",
+                                            "-emit-llvm",
+                                            "-g",
+                                            "-fno-discard-value-names",
+                                            options.require("source"),
+                                            "-o",
+                                            options.require("tmp") + "/fixed.bc"};
+
+        // compilerlib initializes the same targets on its first compilation; here they are
+        // ready before the first step of every kind.
+        const auto initStart = Clock::now();
+        initializeTargets();
+        const double initSeconds = secondsBetween(initStart, Clock::now());
+
+        compilerlib::DriverConfig config;
+        std::string error;
+        if (!compilerlib::resolveDriverConfig(args, config, error))
+            fail("resolveDriverConfig: " + error);
+        // The command line compilerlib gives Clang's driver for these arguments.
+        std::vector<std::string> driverArgs{config.clang_path};
+        if (config.force_cxx_driver)
+            driverArgs.push_back("--driver-mode=g++");
+        if (config.add_resource_dir)
+            driverArgs.insert(driverArgs.end(), {"-resource-dir", config.resource_dir});
+        if (config.add_sysroot)
+            driverArgs.insert(driverArgs.end(), {"-isysroot", config.sysroot});
+        driverArgs.insert(driverArgs.end(), args.begin(), args.end());
+        std::vector<std::string> cc1Args;
+        if (!buildCompilation(driverArgs, &cc1Args))
+            fail("the driver gives no -cc1 job for " + options.require("source"));
+        std::vector<std::string> spawnCc1{config.clang_path};
+        spawnCc1.insert(spawnCc1.end(), cc1Args.begin(), cc1Args.end());
+
+        std::function<bool()> step;
+        if (kind == "driver")
+            step = [&] { return buildCompilation(driverArgs, nullptr); };
+        else if (kind == "cc1")
+            step = [&]
+            {
+                std::string bitcode;
+                return runCc1(cc1Args, bitcode) && !bitcode.empty();
+            };
+        else if (kind == "compile-file")
+            step = [&]
+            { return compilerlib::compile(args, compilerlib::OutputMode::ToFile).success; };
+        else if (kind == "compile-bitcode")
+            step = [&]
+            {
+                const auto result =
+                    compilerlib::compile(args, compilerlib::OutputMode::ToMemoryBitcode);
+                return result.success && !result.llvmBitcode.empty();
+            };
+        else if (kind == "compile-module")
+            step = [&]
+            {
+                llvm::LLVMContext context;
+                const auto result = compilerlib::compileToModule(args, context);
+                return result.success && result.module != nullptr;
+            };
+        else if (kind == "spawn-true")
+            step = [] { return spawnAndWait({"true"}); };
+        else if (kind == "spawn-cc1")
+            step = [&] { return spawnAndWait(spawnCc1); };
+        else if (kind == "spawn-driver")
+            step = [&] { return spawnAndWait(driverArgs); };
+        else
+            fail("unknown kind " + kind);
+
+        llvm::json::Array seconds;
+        for (int i = 0; i < iterations; ++i)
+        {
+            const auto start = Clock::now();
+            if (!step())
+                fail(kind + " failed at iteration " + std::to_string(i));
+            seconds.push_back(secondsBetween(start, Clock::now()));
+        }
+        writeJson(options.require("out"),
+                  llvm::json::Object{{"command", "fixed"},
+                                     {"kind", kind},
+                                     {"source", options.require("source")},
+                                     {"init_seconds", initSeconds},
+                                     {"cc1_arguments", static_cast<int64_t>(cc1Args.size())},
+                                     {"seconds", std::move(seconds)}});
+        return 0;
+    }
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -660,5 +880,7 @@ int main(int argc, char** argv)
     const std::string command = argc > 1 ? argv[1] : "";
     if (command == "load")
         return loadCommand(Options(argc, argv, {"consumer", "discard-value-names"}));
-    fail("usage: compile_bench load --option value...");
+    if (command == "fixed")
+        return fixedCommand(Options(argc, argv, {}));
+    fail("usage: compile_bench load|fixed --option value...");
 }
