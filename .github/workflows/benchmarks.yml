@@ -4,10 +4,32 @@
 # instrumentation grows with the accesses and allocations of a function: on demand, and when a
 # pull request changes the benchmarks. Informational: the tables go to the job's summary, and no
 # threshold is enforced.
+#
+# On demand with the suite `compilation`: compilerlib's compilations outside instrumentation,
+# measured with bench/compilation and scripts/bench/compilation.py, one campaign per job, in a
+# cgroup of 4 CPUs and 6 GiB. v0.14.0 is the reference; campaign b0 also measures another build
+# of it, for the noise, and v0.13.0. Every result, the corpora and the machine's description are
+# kept as the job's artifact.
 name: Benchmarks
 
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: 'instrumentation, or compilation: compilations outside instrumentation'
+        type: choice
+        options: [instrumentation, compilation]
+        default: instrumentation
+      campaigns:
+        description: 'compilation: the campaigns, a JSON list of b0 to b5'
+        default: '["b0", "b1", "b2", "b3", "b4", "b5"]'
+      repetitions:
+        description: "compilation: repetitions of each measure, 0 for each campaign's own"
+        default: '0'
+      reduced:
+        description: 'compilation: one repetition on the first 6 sources of each corpus'
+        type: boolean
+        default: false
   pull_request:
     branches: [ main ]
     paths:
@@ -18,6 +40,7 @@ on:
 jobs:
   overhead:
     name: Overhead (ubuntu-24.04, LLVM 20)
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'instrumentation'
     runs-on: ubuntu-24.04
 
     steps:
@@ -56,3 +79,181 @@ jobs:
           echo '### Instrumentation time against the accesses and allocations of a function (Linux, LLVM 20)'
           cat instrument_time.md
         } >> "${GITHUB_STEP_SUMMARY}"
+
+  compilation:
+    name: Compilation ${{ matrix.campaign }} (ubuntu-24.04, LLVM 20)
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'compilation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        campaign: ${{ fromJSON(inputs.campaigns || '["b0"]') }}
+    env:
+      CAMPAIGN: ${{ matrix.campaign }}
+      REPETITIONS: ${{ inputs.repetitions }}
+      REDUCED: ${{ inputs.reduced }}
+      V0140_SHA: e6c651183e2c1b7e75fb9c2324596807eab20378
+      V0130_SHA: e21305389a2e639460b2bf619b3a800c15c94fe1
+      # coretrace-stack-analyzer's main, whose own sources are a corpus.
+      ANALYZER_SHA: 16bb977fc6445e1cbcbe2c4f54a0df240cb4f3a2
+      LUA_SHA256: 7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88
+      SQLITE_SHA256: aa73d8748095808471deaa8e6f34aa700e37f2f787f4425744f53fdd15a89c40
+      LLVM_CMAKE: /usr/lib/llvm-20/lib/cmake
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        # The versions measured are commits of this repository.
+        fetch-depth: 0
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential cmake ninja-build python3 strace unzip \
+          libz3-dev pkg-config
+        sudo bash scripts/ci/install-llvm-apt.sh 20 llvm-20 llvm-20-dev clang-20 libclang-20-dev
+
+    - name: Lay out the versions and the corpora
+      run: |
+        sudo mkdir -p /work
+        sudo chown "$(id -u):$(id -g)" /work
+        mkdir -p /work/src /work/build /work/corpus /work/corpus-src /work/out
+        test "$(git rev-parse 'v0.14.0^{commit}')" = "$V0140_SHA"
+        test "$(git rev-parse 'v0.13.0^{commit}')" = "$V0130_SHA"
+        # Each version gets a tree and a build of its own: v0.14.0-bis is another build of
+        # v0.14.0, which tells the noise.
+        versions=v0.14.0
+        [[ "$CAMPAIGN" == b0 ]] && versions="v0.14.0 v0.14.0-bis v0.13.0"
+        for version in $versions; do
+          sha=$V0140_SHA
+          [[ "$version" == v0.13.0 ]] && sha=$V0130_SHA
+          git worktree add --detach "/work/src/$version" "$sha"
+        done
+        echo "$versions" > /work/versions.txt
+        case "$CAMPAIGN" in
+          b1) corpora= ;;
+          b4) corpora="lua analyzer" ;;
+          *) corpora="lua sqlite analyzer" ;;
+        esac
+        echo "$corpora" > /work/corpora.txt
+        if [[ " $corpora " == *" lua "* ]]; then
+          curl -fsSL --retry 5 -o /work/lua.tar.gz https://www.lua.org/ftp/lua-5.4.6.tar.gz
+          echo "$LUA_SHA256  /work/lua.tar.gz" | sha256sum -c -
+          mkdir -p /work/corpus-src/lua
+          tar -xzf /work/lua.tar.gz -C /work/corpus-src/lua --strip-components=2 lua-5.4.6/src
+          python3 -I -B scripts/bench/compilation.py corpus lua --src /work/corpus-src/lua \
+            --out /work/corpus/lua.json
+        fi
+        if [[ " $corpora " == *" sqlite "* ]]; then
+          curl -fsSL --retry 5 -o /work/sqlite.zip \
+            https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip
+          echo "$SQLITE_SHA256  /work/sqlite.zip" | sha256sum -c -
+          unzip -q -j /work/sqlite.zip -d /work/corpus-src/sqlite
+          python3 -I -B scripts/bench/compilation.py corpus sqlite \
+            --src /work/corpus-src/sqlite --out /work/corpus/sqlite.json
+        fi
+        if [[ " $corpora " == *" analyzer "* ]]; then
+          # Configured, not built: its compile database is the corpus, as its Release build
+          # compiles its sources.
+          git clone --quiet https://github.com/CoreTrace/coretrace-stack-analyzer.git \
+            /work/corpus-src/analyzer
+          git -C /work/corpus-src/analyzer checkout --quiet --detach "$ANALYZER_SHA"
+          cmake -S /work/corpus-src/analyzer -B /work/corpus-src/analyzer/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
+            -DLLVM_DIR="$LLVM_CMAKE/llvm" -DClang_DIR="$LLVM_CMAKE/clang" \
+            > /work/out/analyzer-configure.log
+          python3 -I -B scripts/bench/compilation.py corpus analyzer \
+            --root /work/corpus-src/analyzer --build /work/corpus-src/analyzer/build \
+            --out /work/corpus/analyzer.json
+        fi
+
+    - name: Describe the machine and the versions
+      run: |
+        {
+          echo "campaign $CAMPAIGN, repetitions ${REPETITIONS}, reduced ${REDUCED}"
+          echo "scripts $(git rev-parse HEAD)"
+          for version in $(cat /work/versions.txt); do
+            echo "$version $(git -C "/work/src/$version" rev-parse HEAD)"
+          done
+          echo "analyzer corpus $ANALYZER_SHA"
+          echo "lua 5.4.6 sha256 $LUA_SHA256"
+          echo "sqlite 3.47.2 amalgamation sha256 $SQLITE_SHA256"
+          lscpu | grep -E '^ *(Model name|CPU\(s\)|Thread\(s\) per core|L3 cache):'
+          free -m | sed -n 2p
+          uname -r
+          ldd --version | head -1
+          clang-20 --version | head -1
+          cmake --version | head -1
+          python3 --version
+          dpkg-query -W -f '${Package} ${Version}\n' llvm-20 llvm-20-dev clang-20 \
+            libclang-20-dev strace libz3-dev
+        } | tee /work/out/machine.txt
+
+    - name: Check the limits
+      run: |
+        limits=$(scripts/bench/limited.sh sh -c '
+          cgroup="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
+          echo "$(nproc) CPUs, memory.max $(cat "$cgroup/memory.max"), memory.swap.max $(cat "$cgroup/memory.swap.max"), as $(id -un)"')
+        echo "$limits" | tee /work/out/limits.txt
+        test "$limits" = "4 CPUs, memory.max 6442450944, memory.swap.max 0, as $(id -un)"
+
+    - name: Build the measuring program for each version
+      run: |
+        for version in $(cat /work/versions.txt); do
+          start=$(date +%s)
+          cmake -S bench/compilation -B "/work/build/$version" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
+            -DLLVM_DIR="$LLVM_CMAKE/llvm" -DClang_DIR="$LLVM_CMAKE/clang" \
+            -DCORETRACE_COMPILER_DIR="/work/src/$version" > "/work/out/configure-$version.log"
+          cmake --build "/work/build/$version" --target compile_bench \
+            > "/work/out/build-$version.log"
+          echo "built $version in $(($(date +%s) - start)) s"
+        done
+
+    # The configurations rotate from one repetition to the next. Past the deadline, no run
+    # starts and the complete repetitions are kept.
+    - name: Measure
+      timeout-minutes: 285
+      run: |
+        args=(--campaign "$CAMPAIGN" --out /work/out --deadline-min 270)
+        for version in $(cat /work/versions.txt); do
+          args+=(--bench "$version=/work/build/$version/compile_bench")
+        done
+        for corpus in $(cat /work/corpora.txt); do
+          args+=(--corpus "$corpus=/work/corpus/$corpus.json")
+        done
+        if [[ "$REDUCED" == true ]]; then
+          args+=(--reps 1 --iterations 20 --limit 6)
+        elif [[ "$REPETITIONS" != 0 ]]; then
+          args+=(--reps "$REPETITIONS")
+        fi
+        scripts/bench/limited.sh python3 -I -B scripts/bench/compilation.py run "${args[@]}" \
+          | tee "/work/out/run-$CAMPAIGN.log"
+
+    - name: Summary
+      if: always()
+      run: |
+        python3 -I -B scripts/bench/compilation.py report --out /work/out > /dev/null || true
+        {
+          echo "### Compilations outside instrumentation, campaign $CAMPAIGN"
+          echo '```'
+          cat /work/out/machine.txt /work/out/limits.txt 2>/dev/null || true
+          echo '```'
+          sed -n '2,$p' /work/out/report.md 2>/dev/null || true
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Keep the results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: compilation-${{ matrix.campaign }}-attempt-${{ github.run_attempt }}
+        path: |
+          /work/out
+          /work/corpus
+        retention-days: 90
