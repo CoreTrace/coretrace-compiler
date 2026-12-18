@@ -5,7 +5,8 @@
 // JSON object to --out. Memory figures are read on Linux only.
 //
 //   compile_bench load  --compdb FILE --mode MODE --tmp DIR --out FILE [--treatment T] [--jobs N]
-//                       [--consumer] [--debug FLAG] [--discard-value-names] [--time-trace-dir DIR]
+//                       [--consumer] [--consumer-passes N] [--debug FLAG] [--discard-value-names]
+//                       [--time-trace-dir DIR]
 //   compile_bench fixed --source FILE --kind KIND --iterations N --tmp DIR --out FILE
 //   compile_bench check --compdb FILE --tmp DIR --out FILE
 //
@@ -21,7 +22,8 @@
 // T, after `module` only: none, dead-constants (Constant::removeDeadConstantUsers on every global
 // value), clone (CloneModule, then the compiled module is dropped).
 // --consumer then works on every module, on one thread, as a stand-in for an analysis: dominator
-// tree, loops, scalar evolution and memory SSA of each function, the users of each value.
+// tree, loops, scalar evolution and memory SSA of each function, the users of each value; as
+// many times as --consumer-passes N says, 1 by default.
 //
 // fixed times one kind of step, --iterations times in one process, on one small source:
 //   driver           Clang's driver builds the compilation, in this process; nothing runs
@@ -712,12 +714,16 @@ namespace
 #endif
         if (options.has("consumer"))
         {
+            // Each pass starts again with analyses of its own, as the rules of an analyzer do.
+            const int passes = std::stoi(options.get("consumer-passes", "1"));
             ConsumerCounts counts;
             const auto consumerStart = Clock::now();
             const CpuTimes consumerCpu = processCpu();
-            for (Loaded& unit : loaded)
-                if (unit.module)
-                    consume(*unit.module, counts);
+            for (int pass = 0; pass < passes; ++pass)
+                for (Loaded& unit : loaded)
+                    if (unit.module)
+                        consume(*unit.module, counts);
+            root["consumer_passes"] = passes;
             root["consumer_wall"] = secondsBetween(consumerStart, Clock::now());
             root["consumer_cpu_user"] = processCpu().user - consumerCpu.user;
             root["consumer_counts"] = counts.toJson();
