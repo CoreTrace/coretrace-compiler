@@ -21,9 +21,9 @@ The first --bench is the reference; each campaign writes its runs under DIR/<cam
       driver and -cc1 job in this process, compilerlib in each mode, the same as processes;
       one-shot processes; with strace, the system calls and temporary files of one compilation
   b2  the three modes up to a module the host can use, compilation, writing, reading and parsing
-      timed apart, then three passes of the consumer's stand-in; the module mode as compiled,
-      without its dead constants and cloned; then compile_bench check, which compares what
-      the modes give
+      timed apart, then three passes of the consumer's stand-in, and the heap the contexts
+      hold once their modules are gone; the module mode as compiled, without its dead
+      constants and cloned; then compile_bench check, which compares what the modes give
   b3  -ftime-trace, apart from the reference runs: the phases of the compilations
   b4  the three modes at 1, 2 and 4 threads: throughput, efficiency, memory
   b5  exploratory: debug information (-g, -gline-tables-only, -g0) and value names
@@ -414,6 +414,7 @@ def load_metrics(rundir):
         "anon_consumed": rss("memory_consumed"), "anon_released": rss("memory_released"),
         "heap_in_use": heap(result.get("memory_loaded"), "in_use"),
         "heap_free": heap(result.get("memory_loaded"), "free"),
+        "heap_contexts": heap(result.get("memory_contexts_only"), "in_use"),
         "arenas": result.get("memory_loaded", {}).get("arenas"),
         "peak": meta["maxrss_kib"] / 1024, "bytes": total("bytes") / MIB,
         "p50": statistics.median(compiles) if compiles else None,
@@ -476,6 +477,7 @@ def report_load(lines, campaign, found, configs):
                       "compile (s)", "serialize (s)", "write (s)", "read (s)", "parse (s)",
                       "treatment (s)", "consumer (s)", "vs " + reference_label,
                       "RssAnon loaded (MiB)", "heap in use (MiB)", "heap free (MiB)", "arenas",
+                      "heap of the contexts alone (MiB)",
                       "RssAnon trimmed (MiB)", "peak RSS (MiB)", "dead constant uses",
                       "failures"]
         else:
@@ -516,6 +518,7 @@ def report_load(lines, campaign, found, configs):
                              cell(stat_of(runs, "heap_in_use"), digits=0),
                              cell(stat_of(runs, "heap_free"), digits=0),
                              cell(stat_of(runs, "arenas"), digits=0),
+                             cell(stat_of(runs, "heap_contexts"), digits=0),
                              cell(stat_of(runs, "anon_trimmed"), digits=0),
                              cell(stat_of(runs, "peak"), digits=0),
                              str(max(run["dead"] for run in runs)),
