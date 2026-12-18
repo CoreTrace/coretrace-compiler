@@ -4,7 +4,7 @@
 // it can work on out of them. Driven by scripts/bench/compilation.py; each command writes one
 // JSON object to --out. Memory figures are read on Linux only.
 //
-//   compile_bench load  --compdb FILE --mode MODE --tmp DIR --out FILE [--jobs N]
+//   compile_bench load  --compdb FILE --mode MODE --tmp DIR --out FILE [--treatment T] [--jobs N]
 //                       [--consumer] [--debug FLAG] [--discard-value-names] [--time-trace-dir DIR]
 //
 // load compiles every source of a compile database (directory, file and the arguments the
@@ -16,6 +16,8 @@
 //   module     compileToModule() gives the module
 //   roundtrip  compileToModule(), then the module is written as bitcode, to a file, read back and
 //              parsed: the steps of `file`, each timed on its own
+// T, after `module` only: none, dead-constants (Constant::removeDeadConstantUsers on every global
+// value), clone (CloneModule, then the compiled module is dropped).
 // --consumer then works on every module, on one thread, as a stand-in for an analysis: dominator
 // tree, loops, scalar evolution and memory SSA of each function, the users of each value.
 
@@ -39,6 +41,7 @@
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SHA256.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 
 #include <atomic>
 #include <chrono>
@@ -314,6 +317,20 @@ namespace
         return !error;
     }
 
+    // The uses of global values that only dead constants hold, removed.
+    uint64_t removeDeadConstantUses(llvm::Module& module)
+    {
+        uint64_t before = 0;
+        uint64_t after = 0;
+        for (llvm::GlobalValue& value : module.global_values())
+            before += value.getNumUses();
+        for (llvm::GlobalValue& value : module.global_values())
+            value.removeDeadConstantUsers();
+        for (llvm::GlobalValue& value : module.global_values())
+            after += value.getNumUses();
+        return before - after;
+    }
+
     // ---- The consumer's stand-in ------------------------------------------------------------
 
     struct ConsumerCounts
@@ -396,26 +413,25 @@ namespace
         std::string error;
         double start = 0, end = 0;
         double compile = 0, serialize = 0, write = 0, read = 0, parse = 0, cleanup = 0;
+        double treatment = 0;
         uint64_t bytes = 0;
         std::string digest;
+        int64_t deadConstantUses = -1;
 
         llvm::json::Object toJson(const Unit& unit) const
         {
             llvm::json::Object object{
-                {"file", unit.file},
-                {"ok", ok},
-                {"start", start},
-                {"end", end},
-                {"compile", compile},
-                {"serialize", serialize},
-                {"write", write},
-                {"read", read},
-                {"parse", parse},
-                {"cleanup", cleanup},
-                {"bytes", static_cast<int64_t>(bytes)},
+                {"file", unit.file},      {"ok", ok},
+                {"start", start},         {"end", end},
+                {"compile", compile},     {"serialize", serialize},
+                {"write", write},         {"read", read},
+                {"parse", parse},         {"cleanup", cleanup},
+                {"treatment", treatment}, {"bytes", static_cast<int64_t>(bytes)},
             };
             if (!digest.empty())
                 object["sha256"] = digest;
+            if (deadConstantUses >= 0)
+                object["dead_constant_uses"] = deadConstantUses;
             if (!error.empty())
                 object["error"] = error.substr(0, 600);
             return object;
@@ -447,12 +463,17 @@ namespace
     {
         const std::vector<Unit> units = readCompdb(options.require("compdb"));
         const std::string mode = options.require("mode");
+        const std::string treatment = options.get("treatment", "none");
         const std::string tmp = options.require("tmp");
         const std::string traces = options.get("time-trace-dir");
         const unsigned jobs = std::stoul(options.get("jobs", "1"));
         const std::set<std::string> modes{"file", "bitcode", "module", "roundtrip"};
         if (!modes.count(mode))
             fail("unknown mode " + mode);
+        if (treatment != "none" && treatment != "dead-constants" && treatment != "clone")
+            fail("unknown treatment " + treatment);
+        if (treatment != "none" && mode != "module")
+            fail("a treatment applies to the module mode only");
 
         std::vector<Loaded> loaded(units.size());
         std::vector<UnitResult> results(units.size());
@@ -548,6 +569,17 @@ namespace
                         result.cleanup += removal;
                         bytes = std::move(readBack);
                     }
+                    else if (treatment == "dead-constants")
+                    {
+                        result.deadConstantUses =
+                            static_cast<int64_t>(removeDeadConstantUses(*target.module));
+                        lap(result.treatment);
+                    }
+                    else if (treatment == "clone")
+                    {
+                        target.module = llvm::CloneModule(*target.module);
+                        lap(result.treatment);
+                    }
                 }
 
                 if (!bytes.empty())
@@ -573,6 +605,7 @@ namespace
         llvm::json::Object root{
             {"command", "load"},
             {"mode", mode},
+            {"treatment", treatment},
             {"jobs", static_cast<int64_t>(jobs)},
             {"debug", options.get("debug")},
             {"keep_value_names", !options.has("discard-value-names")},
