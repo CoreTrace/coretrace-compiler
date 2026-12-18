@@ -14,12 +14,15 @@
 //   file       compile() writes the bitcode to a file, read back and parsed (the analyzer's path)
 //   bitcode    compile() gives the bitcode in memory, parsed
 //   module     compileToModule() gives the module
+//   roundtrip  compileToModule(), then the module is written as bitcode, to a file, read back and
+//              parsed: the steps of `file`, each timed on its own
 
 #include "compilerlib/compile_module.hpp"
 #include "compilerlib/compiler.h"
 
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Bitcode/BitcodeReader.h>
+#include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/Config/llvm-config.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
@@ -258,6 +261,15 @@ namespace
 
     // ---- Bitcode and modules ------------------------------------------------------------------
 
+    std::string writeBitcode(const llvm::Module& module)
+    {
+        std::string bytes;
+        llvm::raw_string_ostream stream(bytes);
+        llvm::WriteBitcodeToFile(module, stream, /*ShouldPreserveUseListOrder=*/true);
+        stream.flush();
+        return bytes;
+    }
+
     std::unique_ptr<llvm::Module> parseBitcode(llvm::StringRef bytes, llvm::LLVMContext& context,
                                                std::string& error)
     {
@@ -282,6 +294,18 @@ namespace
         return true;
     }
 
+    bool writeFile(const std::string& path, llvm::StringRef bytes)
+    {
+        std::error_code error;
+        {
+            llvm::raw_fd_ostream out(path, error);
+            if (error)
+                return false;
+            out << bytes;
+        }
+        return !error;
+    }
+
     // ---- load ---------------------------------------------------------------------------------
 
     struct Loaded
@@ -295,16 +319,24 @@ namespace
         bool ok = false;
         std::string error;
         double start = 0, end = 0;
-        double compile = 0, read = 0, parse = 0, cleanup = 0;
+        double compile = 0, serialize = 0, write = 0, read = 0, parse = 0, cleanup = 0;
         uint64_t bytes = 0;
         std::string digest;
 
         llvm::json::Object toJson(const Unit& unit) const
         {
             llvm::json::Object object{
-                {"file", unit.file}, {"ok", ok},           {"start", start},
-                {"end", end},        {"compile", compile}, {"read", read},
-                {"parse", parse},    {"cleanup", cleanup}, {"bytes", static_cast<int64_t>(bytes)},
+                {"file", unit.file},
+                {"ok", ok},
+                {"start", start},
+                {"end", end},
+                {"compile", compile},
+                {"serialize", serialize},
+                {"write", write},
+                {"read", read},
+                {"parse", parse},
+                {"cleanup", cleanup},
+                {"bytes", static_cast<int64_t>(bytes)},
             };
             if (!digest.empty())
                 object["sha256"] = digest;
@@ -342,7 +374,7 @@ namespace
         const std::string tmp = options.require("tmp");
         const std::string traces = options.get("time-trace-dir");
         const unsigned jobs = std::stoul(options.get("jobs", "1"));
-        const std::set<std::string> modes{"file", "bitcode", "module"};
+        const std::set<std::string> modes{"file", "bitcode", "module", "roundtrip"};
         if (!modes.count(mode))
             fail("unknown mode " + mode);
 
@@ -412,6 +444,34 @@ namespace
                         return;
                     }
                     target.module = std::move(compiled.module);
+                    if (mode == "roundtrip")
+                    {
+                        bytes = writeBitcode(*target.module);
+                        lap(result.serialize);
+                        if (!writeFile(output, bytes))
+                        {
+                            result.error = "cannot write " + output;
+                            return;
+                        }
+                        lap(result.write);
+                        // The compiled module goes, as ToFile drops its own: cleanup, with the
+                        // removal of the file.
+                        target.module.reset();
+                        target.context = std::make_unique<llvm::LLVMContext>();
+                        lap(result.cleanup);
+                        std::string readBack;
+                        if (!readFile(output, readBack))
+                        {
+                            result.error = "cannot read " + output;
+                            return;
+                        }
+                        lap(result.read);
+                        llvm::sys::fs::remove(output);
+                        double removal = 0;
+                        lap(removal);
+                        result.cleanup += removal;
+                        bytes = std::move(readBack);
+                    }
                 }
 
                 if (!bytes.empty())
