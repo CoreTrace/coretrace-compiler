@@ -7,6 +7,7 @@
 //   compile_bench load  --compdb FILE --mode MODE --tmp DIR --out FILE [--treatment T] [--jobs N]
 //                       [--consumer] [--debug FLAG] [--discard-value-names] [--time-trace-dir DIR]
 //   compile_bench fixed --source FILE --kind KIND --iterations N --tmp DIR --out FILE
+//   compile_bench check --compdb FILE --tmp DIR --out FILE
 //
 // load compiles every source of a compile database (directory, file and the arguments the
 // analyzer keeps: no compiler, output, dependency file or source), as coretrace-stack-analyzer
@@ -31,6 +32,11 @@
 //   spawn-true       a process that does nothing
 //   spawn-cc1        clang -cc1 with the job's arguments, as a process
 //   spawn-driver     clang with the arguments, as a process
+//
+// check compiles each source in the three modes and compares what they give: the bitcode of
+// ToFile and of ToMemoryBitcode, byte for byte; the module of compileToModule written as bitcode
+// with its use-list order, against the latter; the text of that module and of the parsed bitcode,
+// use-list order included, which shows attributes, linkage and metadata; the verifier; counts.
 
 #include "compilerlib/compile_module.hpp"
 #include "compilerlib/compiler.h"
@@ -53,9 +59,12 @@
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/Config/llvm-config.h>
+#include <llvm/IR/DebugInfo.h>
 #include <llvm/IR/Dominators.h>
+#include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/Verifier.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/JSON.h>
@@ -358,6 +367,56 @@ namespace
         for (llvm::GlobalValue& value : module.global_values())
             after += value.getNumUses();
         return before - after;
+    }
+
+    llvm::json::Object structureOf(const llvm::Module& module)
+    {
+        uint64_t defined = 0, blocks = 0, instructions = 0, debugCalls = 0, debugRecords = 0;
+        uint64_t globalUses = 0;
+        for (const llvm::Function& function : module)
+        {
+            defined += !function.isDeclaration();
+            for (const llvm::BasicBlock& block : function)
+            {
+                ++blocks;
+                for (const llvm::Instruction& instruction : block)
+                {
+                    ++instructions;
+                    debugCalls += llvm::isa<llvm::DbgInfoIntrinsic>(instruction);
+                    debugRecords += llvm::range_size(instruction.getDbgRecordRange());
+                }
+            }
+        }
+        for (const llvm::GlobalValue& value : module.global_values())
+            globalUses += value.getNumUses();
+        llvm::DebugInfoFinder finder;
+        finder.processModule(module);
+        return llvm::json::Object{
+            {"functions", static_cast<int64_t>(module.size())},
+            {"defined_functions", static_cast<int64_t>(defined)},
+            {"globals", static_cast<int64_t>(module.global_size())},
+            {"blocks", static_cast<int64_t>(blocks)},
+            {"instructions", static_cast<int64_t>(instructions)},
+            {"debug_intrinsic_calls", static_cast<int64_t>(debugCalls)},
+            {"debug_records", static_cast<int64_t>(debugRecords)},
+            {"new_debug_info_format", module.IsNewDbgInfoFormat},
+            {"global_value_uses", static_cast<int64_t>(globalUses)},
+            {"named_metadata", static_cast<int64_t>(module.named_metadata_size())},
+            {"debug_compile_units", static_cast<int64_t>(finder.compile_unit_count())},
+            {"debug_subprograms", static_cast<int64_t>(finder.subprogram_count())},
+            {"debug_types", static_cast<int64_t>(finder.type_count())},
+            {"debug_scopes", static_cast<int64_t>(finder.scope_count())},
+            {"debug_global_variables", static_cast<int64_t>(finder.global_variable_count())},
+        };
+    }
+
+    std::string moduleText(const llvm::Module& module)
+    {
+        std::string text;
+        llvm::raw_string_ostream stream(text);
+        module.print(stream, /*AAW=*/nullptr, /*ShouldPreserveUseListOrder=*/true);
+        stream.flush();
+        return text;
     }
 
     // ---- The consumer's stand-in ------------------------------------------------------------
@@ -873,6 +932,102 @@ namespace
         return 0;
     }
 
+    // ---- check --------------------------------------------------------------------------------
+
+    // The first line where two texts differ, with both lines cut short, and how many lines
+    // differ, compared line by line.
+    llvm::json::Object differences(llvm::StringRef left, llvm::StringRef right)
+    {
+        llvm::json::Object first;
+        int64_t line = 1;
+        int64_t differing = 0;
+        while (!left.empty() || !right.empty())
+        {
+            auto [leftLine, leftRest] = left.split('\n');
+            auto [rightLine, rightRest] = right.split('\n');
+            if (leftLine != rightLine && differing++ == 0)
+                first = llvm::json::Object{{"line", line},
+                                           {"module", leftLine.take_front(200).str()},
+                                           {"parsed", rightLine.take_front(200).str()}};
+            left = leftRest;
+            right = rightRest;
+            ++line;
+        }
+        first["differing_lines"] = differing;
+        return first;
+    }
+
+    int checkCommand(const Options& options)
+    {
+        const std::vector<Unit> units = readCompdb(options.require("compdb"));
+        const std::string tmp = options.require("tmp");
+        llvm::json::Array checked;
+        int64_t mismatches = 0;
+        for (size_t i = 0; i < units.size(); ++i)
+        {
+            const std::string output = tmp + "/check-" + std::to_string(i) + ".bc";
+            const std::vector<std::string> args = compileArguments(units[i], {}, output);
+            llvm::json::Object entry{{"file", units[i].file}};
+
+            const auto toFile = compilerlib::compile(args, compilerlib::OutputMode::ToFile);
+            std::string fileBytes;
+            const bool fileOk = toFile.success && readFile(output, fileBytes);
+            llvm::sys::fs::remove(output);
+            const auto toMemory =
+                compilerlib::compile(args, compilerlib::OutputMode::ToMemoryBitcode);
+            llvm::LLVMContext moduleContext;
+            compilerlib::ModuleResult compiled = compilerlib::compileToModule(args, moduleContext);
+            if (!fileOk || !toMemory.success || !compiled.success || !compiled.module)
+            {
+                entry["ok"] = false;
+                entry["error"] = (toFile.diagnostics + toMemory.diagnostics + compiled.diagnostics)
+                                     .substr(0, 600);
+                ++mismatches;
+                checked.push_back(std::move(entry));
+                continue;
+            }
+            llvm::Module& module = *compiled.module;
+            const std::string& memoryBytes = toMemory.llvmBitcode;
+            llvm::LLVMContext parsedContext;
+            std::string error;
+            std::unique_ptr<llvm::Module> parsed = parseBitcode(memoryBytes, parsedContext, error);
+            if (!parsed)
+                fail("cannot parse the bitcode of " + units[i].file + ": " + error);
+            // The identifier comes from the buffer, not from the bitcode.
+            parsed->setModuleIdentifier(module.getModuleIdentifier());
+
+            const bool fileEqualsMemory = fileBytes == memoryBytes;
+            const bool moduleEqualsMemory = writeBitcode(module) == memoryBytes;
+            const std::string moduleIr = moduleText(module);
+            const std::string parsedIr = moduleText(*parsed);
+            const bool textEqual = moduleIr == parsedIr;
+            const bool moduleBroken = llvm::verifyModule(module, nullptr);
+            const bool parsedBroken = llvm::verifyModule(*parsed, nullptr);
+            entry["ok"] = true;
+            entry["sha256"] = sha256(memoryBytes);
+            entry["bytes"] = static_cast<int64_t>(memoryBytes.size());
+            entry["file_equals_memory"] = fileEqualsMemory;
+            entry["module_bitcode_equals_memory"] = moduleEqualsMemory;
+            entry["ir_text_equal"] = textEqual;
+            if (!textEqual)
+                entry["first_difference"] = differences(moduleIr, parsedIr);
+            entry["module_broken"] = moduleBroken;
+            entry["parsed_broken"] = parsedBroken;
+            entry["module_structure"] = structureOf(module);
+            entry["parsed_structure"] = structureOf(*parsed);
+            entry["module_dead_constant_uses"] =
+                static_cast<int64_t>(removeDeadConstantUses(module));
+            entry["parsed_dead_constant_uses"] =
+                static_cast<int64_t>(removeDeadConstantUses(*parsed));
+            mismatches += !(fileEqualsMemory && moduleEqualsMemory && textEqual) || moduleBroken ||
+                          parsedBroken;
+            checked.push_back(std::move(entry));
+        }
+        writeJson(options.require("out"), llvm::json::Object{{"command", "check"},
+                                                             {"mismatches", mismatches},
+                                                             {"units", std::move(checked)}});
+        return 0;
+    }
 } // namespace
 
 int main(int argc, char** argv)
@@ -882,5 +1037,7 @@ int main(int argc, char** argv)
         return loadCommand(Options(argc, argv, {"consumer", "discard-value-names"}));
     if (command == "fixed")
         return fixedCommand(Options(argc, argv, {}));
-    fail("usage: compile_bench load|fixed --option value...");
+    if (command == "check")
+        return checkCommand(Options(argc, argv, {}));
+    fail("usage: compile_bench load|fixed|check --option value...");
 }
