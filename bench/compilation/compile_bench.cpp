@@ -23,7 +23,8 @@
 // value), clone (CloneModule, then the compiled module is dropped).
 // --consumer then works on every module, on one thread, as a stand-in for an analysis: dominator
 // tree, loops, scalar evolution and memory SSA of each function, the users of each value; as
-// many times as --consumer-passes N says, 1 by default.
+// many times as --consumer-passes N says, 1 by default. The modules are then dropped before
+// their contexts, and the memory read after each.
 //
 // fixed times one kind of step, --iterations times in one process, on one small source:
 //   driver           Clang's driver builds the compilation, in this process; nothing runs
@@ -739,9 +740,16 @@ namespace
         }
         root["failures"] = failures;
         root["units"] = std::move(unitArray);
-        const auto releaseStart = Clock::now();
+        // The modules go first: what remains is what their contexts hold, such as the constants
+        // and metadata a compilation left there.
+        auto releaseStart = Clock::now();
+        for (Loaded& unit : loaded)
+            unit.module.reset();
+        root["module_release_wall"] = secondsBetween(releaseStart, Clock::now());
+        root["memory_contexts_only"] = memorySnapshot();
+        releaseStart = Clock::now();
         loaded.clear();
-        root["release_wall"] = secondsBetween(releaseStart, Clock::now());
+        root["context_release_wall"] = secondsBetween(releaseStart, Clock::now());
         root["memory_released"] = memorySnapshot();
         writeJson(options.require("out"), std::move(root));
         return 0;
