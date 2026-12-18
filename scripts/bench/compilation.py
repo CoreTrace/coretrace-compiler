@@ -21,8 +21,9 @@ The first --bench is the reference; each campaign writes its runs under DIR/<cam
       driver and -cc1 job in this process, compilerlib in each mode, the same as processes;
       one-shot processes; with strace, the system calls and temporary files of one compilation
   b2  the three modes up to a module the host can use, compilation, writing, reading and parsing
-      timed apart, then the consumer's stand-in; the module mode as compiled, without its dead
-      constants and cloned; then compile_bench check, which compares what the modes give
+      timed apart, then three passes of the consumer's stand-in; the module mode as compiled,
+      without its dead constants and cloned; then compile_bench check, which compares what
+      the modes give
   b3  -ftime-trace, apart from the reference runs: the phases of the compilations
   b4  the three modes at 1, 2 and 4 threads: throughput, efficiency, memory
   b5  exploratory: debug information (-g, -gline-tables-only, -g0) and value names
@@ -156,7 +157,8 @@ def campaign_configs(campaign, benches):
                    ("module, dead constants removed",
                     ["--mode", "module", "--treatment", "dead-constants"]),
                    ("module, cloned", ["--mode", "module", "--treatment", "clone"])]
-        return [(label, reference, args + ["--consumer"]) for label, args in choices]
+        return [(label, reference, args + ["--consumer", "--consumer-passes", "3"])
+                for label, args in choices]
     if campaign == "b3":
         return [("bitcode", reference, ["--mode", "bitcode"]),
                 ("bitcode, -ftime-trace", reference,
