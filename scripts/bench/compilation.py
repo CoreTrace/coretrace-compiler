@@ -4,19 +4,56 @@
 
   compilation.py corpus lua|sqlite --src DIR --out FILE
   compilation.py corpus analyzer --root DIR --build DIR --out FILE
+  compilation.py run --campaign NAME --out DIR --bench NAME=PATH [--bench ...]
+                     [--corpus NAME=FILE ...] [--reps N] [--iterations N] [--limit N]
+                     [--deadline-min M]
 
 A corpus is a compile database of absolute directories and files, with the arguments
 coretrace-stack-analyzer keeps of each command: no compiler, output, dependency file or source.
 lua: the sources of Lua with the options of its makefile; sqlite: the amalgamation, -O2;
 analyzer: the analyzer's own sources, as its build directory compiles them.
+The first --bench is the reference; each campaign writes its runs under DIR/<campaign>:
+
+  b0  every --bench (versions of compilerlib) in the three modes file, bitcode and module:
+      noise (a version against another build of itself) and regressions (against another one)
+  b1  the cost of one compilation of a small source, step by step (compile_bench fixed): Clang's
+      driver and -cc1 job in this process, compilerlib in each mode, the same as processes;
+      one-shot processes; with strace, the system calls and temporary files of one compilation
+  b2  the three modes up to a module the host can use, compilation, writing, reading and parsing
+      timed apart, then the consumer's stand-in; the module mode as compiled, without its dead
+      constants and cloned; then compile_bench check, which compares what the modes give
+  b3  -ftime-trace, apart from the reference runs: the phases of the compilations
+  b4  the three modes at 1, 2 and 4 threads: throughput, efficiency, memory
+  b5  exploratory: debug information (-g, -gline-tables-only, -g0) and value names
+
+The configurations rotate from one repetition to the next. Past the deadline, no run starts.
 """
 
 import argparse
 import glob
 import json
 import os
+import re
 import shlex
+import shutil
+import statistics
+import subprocess
 import sys
+import tarfile
+import time
+from pathlib import Path
+
+MODES = ["file", "bitcode", "module"]
+DEFAULT_REPS = {"b0": 6, "b1": 6, "b2": 6, "b3": 3, "b4": 6, "b5": 3}
+FIXED_KINDS = ["driver", "cc1", "compile-file", "compile-bitcode", "compile-module",
+               "spawn-true", "spawn-cc1", "spawn-driver"]
+ONE_SHOT_KINDS = ["compile-file", "compile-bitcode", "compile-module", "spawn-driver"]
+TRACED_KINDS = ["driver", "cc1", "compile-file", "compile-bitcode", "compile-module"]
+FIXED_SOURCES = {
+    "empty.c": "int f(void) { return 0; }\n",
+    "cstdio.cpp": "#include <cstdio>\nint main() { std::puts(\"x\"); }\n",
+}
+TRACE_DIR = "@TRACE_DIR@"
 
 # ---- Corpora ------------------------------------------------------------------------------
 
@@ -81,6 +118,227 @@ def corpus_command(options):
     print("%s: %d sources" % (options.name, len(entries)))
 
 
+# ---- Runs ---------------------------------------------------------------------------------
+
+def slug(text):
+    return re.sub(r"[^A-Za-z0-9.]+", "-", text).strip("-")
+
+
+def rotated(items, rep):
+    shift = rep % len(items)
+    return items[shift:] + items[:shift]
+
+
+def campaign_configs(campaign, benches):
+    """(label, bench, arguments of compile_bench load) of each configuration measured."""
+    reference = benches[0][1]
+    if campaign == "b0":
+        return [("%s %s" % (name, mode), path, ["--mode", mode])
+                for name, path in benches for mode in MODES]
+    if campaign == "b2":
+        choices = [("file", ["--mode", "file"]), ("bitcode", ["--mode", "bitcode"]),
+                   ("module", ["--mode", "module"]), ("roundtrip", ["--mode", "roundtrip"]),
+                   ("module, dead constants removed",
+                    ["--mode", "module", "--treatment", "dead-constants"]),
+                   ("module, cloned", ["--mode", "module", "--treatment", "clone"])]
+        return [(label, reference, args + ["--consumer"]) for label, args in choices]
+    if campaign == "b3":
+        return [("bitcode", reference, ["--mode", "bitcode"]),
+                ("bitcode, -ftime-trace", reference,
+                 ["--mode", "bitcode", "--time-trace-dir", TRACE_DIR])]
+    if campaign == "b4":
+        return [("%s, %d thread%s" % (mode, jobs, "s" if jobs > 1 else ""), reference,
+                 ["--mode", mode, "--jobs", str(jobs)]) for mode in MODES for jobs in (1, 2, 4)]
+    if campaign == "b5":
+        choices = [("-g, names kept", []),
+                   ("-g, names discarded", ["--discard-value-names"]),
+                   ("-gline-tables-only, names kept", ["--debug", "-gline-tables-only"]),
+                   ("-gline-tables-only, names discarded",
+                    ["--debug", "-gline-tables-only", "--discard-value-names"]),
+                   ("-g0, names kept", ["--debug", "-g0"]),
+                   ("-g0, names discarded", ["--debug", "-g0", "--discard-value-names"])]
+        return [(label, reference, ["--mode", "bitcode", "--consumer"] + args)
+                for label, args in choices]
+    raise SystemExit("unknown campaign " + campaign)
+
+
+def run_process(command, rundir, env_tmp):
+    """Runs command with its own temporary directory; returns wall seconds and peak RSS."""
+    env = dict(os.environ, TMPDIR=env_tmp + "/")
+    with open(os.path.join(rundir, "stdout.txt"), "wb") as out, \
+            open(os.path.join(rundir, "stderr.txt"), "wb") as err:
+        start = time.monotonic()
+        process = subprocess.Popen(command, stdout=out, stderr=err, env=env)
+        _, status, usage = os.wait4(process.pid, 0)
+        wall = time.monotonic() - start
+    code = os.waitstatus_to_exitcode(status)
+    if code != 0:
+        tail = open(os.path.join(rundir, "stderr.txt"), errors="replace").read()[-2000:]
+        raise SystemExit("%s exited with %d:\n%s" % (command[:2], code, tail))
+    return {"wall": wall, "maxrss_kib": usage.ru_maxrss, "exit": code}
+
+
+def fresh_dir(path):
+    shutil.rmtree(path, ignore_errors=True)
+    os.makedirs(os.path.join(path, "tmp"))
+    return path
+
+
+def phases_of(trace_dir):
+    """Sums the -ftime-trace totals of every source, in seconds."""
+    totals = {}
+    for path in glob.glob(os.path.join(trace_dir, "*.json")):
+        for event in json.load(open(path))["traceEvents"]:
+            name = event.get("name", "")
+            if name.startswith("Total "):
+                totals[name[6:]] = totals.get(name[6:], 0) + event["dur"] / 1e6
+    return totals
+
+
+def limited_compdb(path, limit, out_dir):
+    if not limit:
+        return path
+    entries = json.load(open(path))[:limit]
+    limited = os.path.join(out_dir, "limited-" + os.path.basename(os.path.dirname(path)) +
+                           "-" + os.path.basename(path))
+    json.dump(entries, open(limited, "w"), indent=1)
+    return limited
+
+
+def run_load_campaign(options, out, benches, corpora, deadline):
+    configs = campaign_configs(options.campaign, benches)
+    for rep in range(options.reps):
+        for corpus, compdb in corpora:
+            for label, bench, args in rotated(configs, rep):
+                if time.monotonic() > deadline:
+                    print("deadline reached: no further run")
+                    return
+                rundir = fresh_dir(os.path.join(out, corpus, slug(label), "rep%d" % rep))
+                traces = os.path.join(rundir, "traces")
+                command = [bench, "load", "--compdb", compdb, "--tmp",
+                           os.path.join(rundir, "tmp"), "--out",
+                           os.path.join(rundir, "result.json")]
+                command += [traces if arg == TRACE_DIR else arg for arg in args]
+                if TRACE_DIR in args:
+                    os.makedirs(traces)
+                meta = run_process(command, rundir, os.path.join(rundir, "tmp"))
+                meta.update({"campaign": options.campaign, "corpus": corpus, "config": label,
+                             "rep": rep, "command": command[1:]})
+                if TRACE_DIR in args:
+                    json.dump(phases_of(traces), open(os.path.join(rundir, "phases.json"), "w"))
+                    with tarfile.open(os.path.join(rundir, "traces.tar.gz"), "w:gz") as tar:
+                        tar.add(traces, arcname="traces")
+                    shutil.rmtree(traces)
+                shutil.rmtree(os.path.join(rundir, "tmp"), ignore_errors=True)
+                json.dump(meta, open(os.path.join(rundir, "meta.json"), "w"))
+                result = json.load(open(os.path.join(rundir, "result.json")))
+                print("%s rep %d %-8s %-38s load %7.2f s  failures %d  process %7.2f s" % (
+                    options.campaign, rep, corpus, label, result["load_wall"],
+                    result["failures"], meta["wall"]), flush=True)
+    if options.campaign == "b2":
+        for corpus, compdb in corpora:
+            rundir = fresh_dir(os.path.join(out, corpus, "check"))
+            run_process([benches[0][1], "check", "--compdb", compdb, "--tmp",
+                         os.path.join(rundir, "tmp"), "--out",
+                         os.path.join(rundir, "result.json")], rundir,
+                        os.path.join(rundir, "tmp"))
+            shutil.rmtree(os.path.join(rundir, "tmp"), ignore_errors=True)
+            result = json.load(open(os.path.join(rundir, "result.json")))
+            print("check %s: %d sources, %d mismatches" % (corpus, len(result["units"]),
+                                                          result["mismatches"]), flush=True)
+
+
+def strace_counts(command, rundir):
+    """System calls by name, and temporary files created, of one traced process."""
+    log = os.path.join(rundir, "strace.log")
+    tmp = os.path.join(rundir, "tmp")
+    run_process(["strace", "-f", "-qq", "-o", log] + command, rundir, tmp)
+    calls, created = {}, 0
+    start = re.compile(r"^\d+\s+(\w+)\(")
+    creation = re.compile(r'^\d+\s+open(?:at)?\((?:AT_FDCWD, )?"([^"]*)", [^)]*O_CREAT')
+    with open(log, errors="replace") as lines:
+        for line in lines:
+            match = start.match(line)
+            if match:
+                calls[match.group(1)] = calls.get(match.group(1), 0) + 1
+            match = creation.match(line)
+            if match and match.group(1).startswith(tmp):
+                created += 1
+    os.remove(log)
+    return {"calls": calls, "temporary_files": created}
+
+
+def run_fixed_campaign(options, out, benches, deadline):
+    bench = benches[0][1]
+    sources_dir = os.path.join(out, "sources")
+    os.makedirs(sources_dir, exist_ok=True)
+    for name, text in FIXED_SOURCES.items():
+        Path(sources_dir, name).write_text(text)
+    iterations = options.iterations or 200
+
+    def fixed(rundir, source, kind, count):
+        command = [bench, "fixed", "--source", os.path.join(sources_dir, source), "--kind", kind,
+                   "--iterations", str(count), "--tmp", os.path.join(rundir, "tmp"), "--out",
+                   os.path.join(rundir, "result.json")]
+        return command
+
+    for rep in range(options.reps):
+        for source in FIXED_SOURCES:
+            for kind in rotated(FIXED_KINDS, rep):
+                if time.monotonic() > deadline:
+                    print("deadline reached: no further run")
+                    return
+                rundir = fresh_dir(os.path.join(out, slug(source), kind, "rep%d" % rep))
+                meta = run_process(fixed(rundir, source, kind, iterations), rundir,
+                                   os.path.join(rundir, "tmp"))
+                json.dump(meta, open(os.path.join(rundir, "meta.json"), "w"))
+                seconds = json.load(open(os.path.join(rundir, "result.json")))["seconds"]
+                print("b1 rep %d %-10s %-16s median %.4f s" % (
+                    rep, source, kind, statistics.median(seconds[1:] or seconds)), flush=True)
+            for kind in rotated(ONE_SHOT_KINDS, rep):
+                rundir = fresh_dir(os.path.join(out, slug(source), "one-shot-" + kind,
+                                                "rep%d" % rep))
+                meta = run_process(fixed(rundir, source, kind, 1), rundir,
+                                   os.path.join(rundir, "tmp"))
+                json.dump(meta, open(os.path.join(rundir, "meta.json"), "w"))
+    if not shutil.which("strace"):
+        print("no strace: the system calls are not counted")
+        return
+    for source in FIXED_SOURCES:
+        for kind in TRACED_KINDS:
+            counts = {}
+            for count in (1, 21):
+                rundir = fresh_dir(os.path.join(out, slug(source), "strace-" + kind,
+                                                "x%d" % count))
+                counts[count] = strace_counts(fixed(rundir, source, kind, count), rundir)
+            per_call = {name: (counts[21]["calls"].get(name, 0) -
+                               counts[1]["calls"].get(name, 0)) / 20
+                        for name in set(counts[21]["calls"]) | set(counts[1]["calls"])}
+            created = (counts[21]["temporary_files"] - counts[1]["temporary_files"]) / 20
+            json.dump({"per_call": per_call, "temporary_files_per_call": created},
+                      open(os.path.join(out, slug(source), "strace-" + kind, "counts.json"), "w"))
+
+
+def run_command(options):
+    # Absolute: each compilation runs in its source's directory (-working-directory).
+    out = os.path.join(os.path.abspath(options.out), options.campaign)
+    os.makedirs(out, exist_ok=True)
+    benches = [(name, os.path.abspath(path))
+               for name, path in (item.split("=", 1) for item in options.bench)]
+    corpora = [(name, os.path.abspath(path))
+               for name, path in (item.split("=", 1) for item in options.corpus)]
+    corpora = [(name, limited_compdb(path, options.limit, out)) for name, path in corpora]
+    options.reps = options.reps or DEFAULT_REPS[options.campaign]
+    json.dump({"campaign": options.campaign, "benches": benches, "corpora": corpora,
+               "reps": options.reps, "iterations": options.iterations, "limit": options.limit},
+              open(os.path.join(out, "campaign.json"), "w"), indent=1)
+    deadline = time.monotonic() + options.deadline_min * 60
+    if options.campaign == "b1":
+        run_fixed_campaign(options, out, benches, deadline)
+    else:
+        run_load_campaign(options, out, benches, corpora, deadline)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -91,8 +349,17 @@ def main():
     corpus.add_argument("--root")
     corpus.add_argument("--build")
     corpus.add_argument("--out", required=True)
+    run = commands.add_parser("run")
+    run.add_argument("--campaign", required=True, choices=sorted(DEFAULT_REPS))
+    run.add_argument("--out", required=True)
+    run.add_argument("--bench", action="append", required=True)
+    run.add_argument("--corpus", action="append", default=[])
+    run.add_argument("--reps", type=int, default=0)
+    run.add_argument("--iterations", type=int, default=0)
+    run.add_argument("--limit", type=int, default=0, help="the first N sources of each corpus")
+    run.add_argument("--deadline-min", type=float, default=240)
     options = parser.parse_args()
-    {"corpus": corpus_command}[options.command](options)
+    {"corpus": corpus_command, "run": run_command}[options.command](options)
 
 
 if __name__ == "__main__":
