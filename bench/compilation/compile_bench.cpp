@@ -5,7 +5,7 @@
 // JSON object to --out. Memory figures are read on Linux only.
 //
 //   compile_bench load  --compdb FILE --mode MODE --tmp DIR --out FILE [--jobs N]
-//                       [--debug FLAG] [--discard-value-names] [--time-trace-dir DIR]
+//                       [--consumer] [--debug FLAG] [--discard-value-names] [--time-trace-dir DIR]
 //
 // load compiles every source of a compile database (directory, file and the arguments the
 // analyzer keeps: no compiler, output, dependency file or source), as coretrace-stack-analyzer
@@ -16,16 +16,24 @@
 //   module     compileToModule() gives the module
 //   roundtrip  compileToModule(), then the module is written as bitcode, to a file, read back and
 //              parsed: the steps of `file`, each timed on its own
+// --consumer then works on every module, on one thread, as a stand-in for an analysis: dominator
+// tree, loops, scalar evolution and memory SSA of each function, the users of each value.
 
 #include "compilerlib/compile_module.hpp"
 #include "compilerlib/compiler.h"
 
 #include <llvm/ADT/StringExtras.h>
+#include <llvm/Analysis/LoopInfo.h>
+#include <llvm/Analysis/MemorySSA.h>
+#include <llvm/Analysis/ScalarEvolution.h>
+#include <llvm/Analysis/ScalarEvolutionExpressions.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/Config/llvm-config.h>
+#include <llvm/IR/Dominators.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -306,6 +314,74 @@ namespace
         return !error;
     }
 
+    // ---- The consumer's stand-in ------------------------------------------------------------
+
+    struct ConsumerCounts
+    {
+        uint64_t functions = 0, instructions = 0, uses = 0, globalUsers = 0, scevs = 0;
+        uint64_t memoryAccesses = 0, located = 0, loopBlocks = 0, reachableBlocks = 0;
+
+        llvm::json::Object toJson() const
+        {
+            return llvm::json::Object{
+                {"functions", static_cast<int64_t>(functions)},
+                {"instructions", static_cast<int64_t>(instructions)},
+                {"uses", static_cast<int64_t>(uses)},
+                {"global_users", static_cast<int64_t>(globalUsers)},
+                {"scevs", static_cast<int64_t>(scevs)},
+                {"memory_accesses", static_cast<int64_t>(memoryAccesses)},
+                {"located", static_cast<int64_t>(located)},
+                {"loop_blocks", static_cast<int64_t>(loopBlocks)},
+                {"reachable_blocks", static_cast<int64_t>(reachableBlocks)},
+            };
+        }
+    };
+
+    void consume(llvm::Module& module, ConsumerCounts& counts)
+    {
+        llvm::LoopAnalysisManager loopManager;
+        llvm::FunctionAnalysisManager functionManager;
+        llvm::CGSCCAnalysisManager sccManager;
+        llvm::ModuleAnalysisManager moduleManager;
+        llvm::PassBuilder builder;
+        builder.registerModuleAnalyses(moduleManager);
+        builder.registerCGSCCAnalyses(sccManager);
+        builder.registerFunctionAnalyses(functionManager);
+        builder.registerLoopAnalyses(loopManager);
+        builder.crossRegisterProxies(loopManager, functionManager, sccManager, moduleManager);
+
+        for (llvm::GlobalValue& value : module.global_values())
+            for (const llvm::User* user : value.users())
+                counts.globalUsers += user != nullptr;
+        for (llvm::Function& function : module)
+        {
+            if (function.isDeclaration())
+                continue;
+            ++counts.functions;
+            auto& tree = functionManager.getResult<llvm::DominatorTreeAnalysis>(function);
+            auto& loops = functionManager.getResult<llvm::LoopAnalysis>(function);
+            auto& evolution = functionManager.getResult<llvm::ScalarEvolutionAnalysis>(function);
+            auto& memory = functionManager.getResult<llvm::MemorySSAAnalysis>(function).getMSSA();
+            for (llvm::BasicBlock& block : function)
+            {
+                counts.loopBlocks += loops.getLoopFor(&block) != nullptr;
+                counts.reachableBlocks += tree.isReachableFromEntry(&block);
+                for (llvm::Instruction& instruction : block)
+                {
+                    ++counts.instructions;
+                    for (const llvm::User* user : instruction.users())
+                        counts.uses += user != nullptr;
+                    counts.located += static_cast<bool>(instruction.getDebugLoc());
+                    counts.memoryAccesses += memory.getMemoryAccess(&instruction) != nullptr;
+                    if (evolution.isSCEVable(instruction.getType()))
+                        counts.scevs +=
+                            !llvm::isa<llvm::SCEVUnknown>(evolution.getSCEV(&instruction));
+                }
+            }
+            functionManager.clear(function, function.getName());
+        }
+    }
+
     // ---- load ---------------------------------------------------------------------------------
 
     struct Loaded
@@ -513,6 +589,20 @@ namespace
         root["trim_wall"] = secondsBetween(trimStart, Clock::now());
         root["memory_trimmed"] = memorySnapshot();
 #endif
+        if (options.has("consumer"))
+        {
+            ConsumerCounts counts;
+            const auto consumerStart = Clock::now();
+            const CpuTimes consumerCpu = processCpu();
+            for (Loaded& unit : loaded)
+                if (unit.module)
+                    consume(*unit.module, counts);
+            root["consumer_wall"] = secondsBetween(consumerStart, Clock::now());
+            root["consumer_cpu_user"] = processCpu().user - consumerCpu.user;
+            root["consumer_counts"] = counts.toJson();
+            root["memory_consumed"] = memorySnapshot();
+        }
+
         llvm::json::Array unitArray;
         int64_t failures = 0;
         for (size_t i = 0; i < units.size(); ++i)
@@ -536,6 +626,6 @@ int main(int argc, char** argv)
 {
     const std::string command = argc > 1 ? argv[1] : "";
     if (command == "load")
-        return loadCommand(Options(argc, argv, {"discard-value-names"}));
+        return loadCommand(Options(argc, argv, {"consumer", "discard-value-names"}));
     fail("usage: compile_bench load --option value...");
 }
