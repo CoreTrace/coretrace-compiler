@@ -7,6 +7,7 @@
   compilation.py run --campaign NAME --out DIR --bench NAME=PATH [--bench ...]
                      [--corpus NAME=FILE ...] [--reps N] [--iterations N] [--limit N]
                      [--deadline-min M]
+  compilation.py report --out DIR
 
 A corpus is a compile database of absolute directories and files, with the arguments
 coretrace-stack-analyzer keeps of each command: no compiler, output, dependency file or source.
@@ -27,6 +28,8 @@ The first --bench is the reference; each campaign writes its runs under DIR/<cam
   b5  exploratory: debug information (-g, -gline-tables-only, -g0) and value names
 
 The configurations rotate from one repetition to the next. Past the deadline, no run starts.
+The report gives medians over the repetitions, with their minimum and maximum; every
+difference it gives compares medians.
 """
 
 import argparse
@@ -54,6 +57,18 @@ FIXED_SOURCES = {
     "cstdio.cpp": "#include <cstdio>\nint main() { std::puts(\"x\"); }\n",
 }
 TRACE_DIR = "@TRACE_DIR@"
+# The -ftime-trace totals the report shows, nested as the comments say.
+PHASES = ["Frontend", "Source", "ParseClass", "ParseFunctionDefinition", "InstantiateClass",
+          "InstantiateFunction", "PerformPendingInstantiations", "CodeGen Function", "DebugType",
+          "Backend", "Optimizer", "BitcodeWriterPass"]
+PHASE_NOTES = {
+    "Source": "in Frontend: the sources and headers read and parsed, nested parsing included",
+    "CodeGen Function": "in Frontend: LLVM IR generated, function by function",
+    "DebugType": "in Frontend: debug information of types",
+    "Optimizer": "in Backend: the optimization pipeline of the -O level",
+    "BitcodeWriterPass": "in Backend: the bitcode written",
+}
+
 
 # ---- Corpora ------------------------------------------------------------------------------
 
@@ -339,6 +354,364 @@ def run_command(options):
         run_load_campaign(options, out, benches, corpora, deadline)
 
 
+# ---- Report -------------------------------------------------------------------------------
+
+MIB = 1024 * 1024
+
+
+def summary(values):
+    values = [value for value in values if value is not None]
+    if not values:
+        return None
+    return statistics.median(values), min(values), max(values)
+
+
+def cell(stat, scale=1.0, digits=3):
+    if stat is None:
+        return "-"
+    median, low, high = (value * scale for value in stat)
+    return "%.*f [%.*f-%.*f]" % (digits, median, digits, low, digits, high)
+
+
+def change(stat, reference):
+    if stat is None or reference is None or reference[0] == 0:
+        return "-"
+    return "%+.1f %%" % (100.0 * (stat[0] - reference[0]) / reference[0])
+
+
+def heap(snapshot, key):
+    if not snapshot or "arena_system_bytes" not in snapshot:
+        return None
+    free = snapshot["arena_free_fast_bytes"] + snapshot["arena_free_rest_bytes"]
+    if key == "in_use":
+        return (snapshot["arena_system_bytes"] - free + snapshot["mmap_bytes"]) / MIB
+    return free / MIB
+
+
+def load_metrics(rundir):
+    result = json.load(open(os.path.join(rundir, "result.json")))
+    meta = json.load(open(os.path.join(rundir, "meta.json")))
+    units = result["units"]
+    ok = [unit for unit in units if unit["ok"]]
+    compiles = sorted(unit["compile"] for unit in ok)
+
+    def total(field):
+        return sum(unit[field] for unit in ok)
+
+    def rss(snapshot):
+        value = result.get(snapshot, {}).get("RssAnon_kib")
+        return None if value is None else value / 1024
+
+    metrics = {
+        "load": result["load_wall"], "compile": total("compile"),
+        "serialize": total("serialize"), "write": total("write"), "read": total("read"),
+        "parse": total("parse"), "cleanup": total("cleanup"), "treatment": total("treatment"),
+        "cpu": result["load_cpu_user"] + result["load_cpu_system"],
+        "consumer": result.get("consumer_wall"),
+        "anon_loaded": rss("memory_loaded"), "anon_trimmed": rss("memory_trimmed"),
+        "anon_consumed": rss("memory_consumed"), "anon_released": rss("memory_released"),
+        "heap_in_use": heap(result.get("memory_loaded"), "in_use"),
+        "heap_free": heap(result.get("memory_loaded"), "free"),
+        "arenas": result.get("memory_loaded", {}).get("arenas"),
+        "peak": meta["maxrss_kib"] / 1024, "bytes": total("bytes") / MIB,
+        "p50": statistics.median(compiles) if compiles else None,
+        "p95": compiles[min(len(compiles) - 1, int(0.95 * len(compiles)))] if compiles else None,
+        "max": compiles[-1] if compiles else None,
+        "failures": result["failures"], "units": len(units),
+        "dead": sum(unit.get("dead_constant_uses", 0) for unit in ok),
+        "digests": {unit["file"]: unit.get("sha256") for unit in ok},
+    }
+    if os.path.exists(os.path.join(rundir, "phases.json")):
+        metrics["phases"] = json.load(open(os.path.join(rundir, "phases.json")))
+    return metrics
+
+
+def collect(campaign_dir):
+    """{corpus: {config label: [metrics of each repetition]}}, in the order of the configs."""
+    found = {}
+    for meta_path in sorted(glob.glob(os.path.join(campaign_dir, "*", "*", "rep*", "meta.json"))):
+        meta = json.load(open(meta_path))
+        if "corpus" not in meta:
+            continue
+        found.setdefault(meta["corpus"], {}).setdefault(meta["config"], []).append(
+            load_metrics(os.path.dirname(meta_path)))
+    return found
+
+
+def table(lines, header, rows):
+    lines.append("| " + " | ".join(header) + " |")
+    lines.append("|" + "---|" * len(header))
+    for row in rows:
+        lines.append("| " + " | ".join(row) + " |")
+    lines.append("")
+
+
+def stat_of(runs, key, transform=None):
+    values = [run.get(key) for run in runs]
+    if transform:
+        values = [transform(value) for value in values if value is not None]
+    return summary(values)
+
+
+def report_load(lines, campaign, found, configs):
+    labels = [label for label, _, _ in configs]
+    for corpus, by_config in found.items():
+        reference_label = labels[0]
+        lines.append("#### %s, %s" % (campaign, corpus))
+        lines.append("")
+        rows = []
+        reference = by_config.get(reference_label, [])
+        if campaign == "b4":
+            header = ["configuration", "runs", "load (s)", "vs 1 thread", "efficiency",
+                      "CPU (s)", "RssAnon loaded (MiB)", "peak RSS (MiB)", "failures"]
+        elif campaign == "b0":
+            header = ["configuration", "runs", "load (s)", "vs the same mode of " +
+                      reference_label.split()[0], "compile (s)", "parse (s)", "consumer (s)",
+                      "bitcode (MiB)", "compile p50/p95/max (s)", "RssAnon loaded (MiB)",
+                      "peak RSS (MiB)", "failures"]
+        elif campaign == "b2":
+            header = ["configuration", "runs", "load (s)", "vs " + reference_label,
+                      "compile (s)", "serialize (s)", "write (s)", "read (s)", "parse (s)",
+                      "treatment (s)", "consumer (s)", "vs " + reference_label,
+                      "RssAnon loaded (MiB)", "heap in use (MiB)", "heap free (MiB)", "arenas",
+                      "RssAnon trimmed (MiB)", "peak RSS (MiB)", "dead constant uses",
+                      "failures"]
+        else:
+            header = ["configuration", "runs", "load (s)", "vs " + reference_label,
+                      "compile (s)", "parse (s)", "consumer (s)", "bitcode (MiB)",
+                      "compile p50/p95/max (s)", "RssAnon loaded (MiB)", "peak RSS (MiB)",
+                      "failures"]
+        for label in labels:
+            runs = by_config.get(label)
+            if not runs:
+                continue
+            if campaign == "b0":
+                # Each mode against the same mode of the reference version.
+                reference = by_config.get(
+                    labels[0].split()[0] + " " + label.split()[-1], [])
+            load = stat_of(runs, "load")
+            if campaign == "b4":
+                mode = label.split(",")[0]
+                single = by_config.get(mode + ", 1 thread", [])
+                single_load = stat_of(single, "load")
+                jobs = int(label.split(", ")[1].split()[0])
+                speedup = single_load[0] / load[0] if single_load and load else None
+                rows.append([label, str(len(runs)), cell(load), change(load, single_load),
+                             "-" if speedup is None else "%.2f" % (speedup / jobs),
+                             cell(stat_of(runs, "cpu"), digits=1),
+                             cell(stat_of(runs, "anon_loaded"), digits=0),
+                             cell(stat_of(runs, "peak"), digits=0),
+                             str(max(run["failures"] for run in runs))])
+            elif campaign == "b2":
+                rows.append([label, str(len(runs)), cell(load),
+                             change(load, stat_of(reference, "load")),
+                             cell(stat_of(runs, "compile")), cell(stat_of(runs, "serialize")),
+                             cell(stat_of(runs, "write")), cell(stat_of(runs, "read")),
+                             cell(stat_of(runs, "parse")), cell(stat_of(runs, "treatment")),
+                             cell(stat_of(runs, "consumer")),
+                             change(stat_of(runs, "consumer"), stat_of(reference, "consumer")),
+                             cell(stat_of(runs, "anon_loaded"), digits=0),
+                             cell(stat_of(runs, "heap_in_use"), digits=0),
+                             cell(stat_of(runs, "heap_free"), digits=0),
+                             cell(stat_of(runs, "arenas"), digits=0),
+                             cell(stat_of(runs, "anon_trimmed"), digits=0),
+                             cell(stat_of(runs, "peak"), digits=0),
+                             str(max(run["dead"] for run in runs)),
+                             str(max(run["failures"] for run in runs))])
+            else:
+                latency = "%s / %s / %s" % tuple(
+                    "-" if s is None else "%.2f" % s[0]
+                    for s in (stat_of(runs, "p50"), stat_of(runs, "p95"), stat_of(runs, "max")))
+                rows.append([label, str(len(runs)), cell(load),
+                             change(load, stat_of(reference, "load")),
+                             cell(stat_of(runs, "compile")), cell(stat_of(runs, "parse")),
+                             cell(stat_of(runs, "consumer")),
+                             cell(stat_of(runs, "bytes"), digits=1), latency,
+                             cell(stat_of(runs, "anon_loaded"), digits=0),
+                             cell(stat_of(runs, "peak"), digits=0),
+                             str(max(run["failures"] for run in runs))])
+        table(lines, header, rows)
+        if campaign == "b0":
+            report_digests(lines, by_config)
+        if campaign == "b3":
+            report_phases(lines, by_config)
+
+
+def report_digests(lines, by_config):
+    """Whether every version and repetition gave the same bitcode for each source."""
+    digests = {}
+    for label, runs in by_config.items():
+        if label.endswith(" module"):
+            continue
+        for run in runs:
+            for file, digest in run["digests"].items():
+                digests.setdefault(file, set()).add(digest)
+    differing = sorted(file for file, values in digests.items() if len(values) > 1)
+    lines.append("Bitcode of the file and bitcode modes, every version and repetition: "
+                 "%d sources, %d with more than one digest%s." % (
+                     len(digests), len(differing),
+                     (": " + ", ".join(os.path.basename(f) for f in differing[:10]))
+                     if differing else ""))
+    lines.append("")
+
+
+def report_phases(lines, by_config):
+    traced = [runs for label, runs in by_config.items() if "time-trace" in label]
+    if not traced:
+        return
+    runs = traced[0]
+    rows = []
+    for phase in PHASES:
+        stat = summary([run["phases"].get(phase) for run in runs])
+        rows.append([phase, cell(stat), PHASE_NOTES.get(phase, "")])
+    outside = summary([run["compile"] - run["phases"].get("Frontend", 0) -
+                       run["phases"].get("Backend", 0) for run in runs])
+    rows.append(["outside Frontend and Backend", cell(outside),
+                 "compile time the host measured, less the two: driver, compilerlib, thread"])
+    lines.append("Sum over the sources of the -ftime-trace totals (s), traced runs:")
+    lines.append("")
+    table(lines, ["phase", "seconds", "note"], rows)
+
+
+def report_fixed(lines, campaign_dir):
+    for source in FIXED_SOURCES:
+        base = os.path.join(campaign_dir, slug(source))
+        if not os.path.isdir(base):
+            continue
+        steady, first = {}, {}
+        for kind in FIXED_KINDS:
+            per_run, firsts = [], []
+            for path in glob.glob(os.path.join(base, kind, "rep*", "result.json")):
+                seconds = json.load(open(path))["seconds"]
+                per_run.append(statistics.median(seconds[1:] or seconds))
+                firsts.append(seconds[0])
+            steady[kind], first[kind] = summary(per_run), summary(firsts)
+        lines.append("#### b1, %s: one compilation, step by step (ms)" % source)
+        lines.append("")
+        table(lines, ["step", "in a warm process", "first in the process"],
+              [[kind, cell(steady[kind], 1000, 3), cell(first[kind], 1000, 3)]
+               for kind in FIXED_KINDS])
+
+        def median(kind):
+            return steady[kind][0] * 1000 if steady.get(kind) else None
+
+        derived = []
+        if None not in (median("compile-bitcode"), median("driver"), median("cc1")):
+            derived.append(["compilerlib's own cost, ToMemoryBitcode",
+                            "%.3f" % (median("compile-bitcode") - median("driver") -
+                                      median("cc1")),
+                            "compile-bitcode less driver and cc1"])
+        if None not in (median("compile-file"), median("compile-bitcode")):
+            derived.append(["ToFile against ToMemoryBitcode",
+                            "%.3f" % (median("compile-file") - median("compile-bitcode")),
+                            "compile-file less compile-bitcode"])
+        if None not in (median("compile-module"), median("compile-bitcode")):
+            derived.append(["compileToModule against ToMemoryBitcode",
+                            "%.3f" % (median("compile-module") - median("compile-bitcode")),
+                            "compile-module less compile-bitcode"])
+        if None not in (median("spawn-cc1"), median("cc1")):
+            derived.append(["a process for the -cc1 job",
+                            "%.3f" % (median("spawn-cc1") - median("cc1")),
+                            "spawn-cc1 less cc1"])
+        if None not in (median("spawn-driver"), median("spawn-cc1")):
+            derived.append(["clang's driver as a process, beyond its -cc1 job",
+                            "%.3f" % (median("spawn-driver") - median("spawn-cc1")),
+                            "spawn-driver less spawn-cc1"])
+        lines.append("Differences of the medians above (ms):")
+        lines.append("")
+        table(lines, ["cost", "ms", "computed as"], derived)
+
+        rows = []
+        for kind in ONE_SHOT_KINDS:
+            walls = [json.load(open(path))["wall"] for path in
+                     glob.glob(os.path.join(base, "one-shot-" + kind, "rep*", "meta.json"))]
+            rows.append([kind, cell(summary(walls), 1000, 1)])
+        lines.append("One process for one compilation: wall time of the process (ms):")
+        lines.append("")
+        table(lines, ["process", "ms"], rows)
+
+        rows = []
+        for kind in TRACED_KINDS:
+            path = os.path.join(base, "strace-" + kind, "counts.json")
+            if not os.path.exists(path):
+                continue
+            counts = json.load(open(path))
+            calls = counts["per_call"]
+            top = sorted(calls.items(), key=lambda item: -item[1])[:6]
+            rows.append([kind, "%.0f" % sum(calls.values()),
+                         "%.1f" % counts["temporary_files_per_call"],
+                         ", ".join("%s %.0f" % item for item in top if item[1] >= 1)])
+        if rows:
+            lines.append("System calls of one compilation, in a warm process (strace -f):")
+            lines.append("")
+            table(lines, ["step", "calls", "temporary files", "most frequent"], rows)
+
+
+def report_check(lines, campaign_dir):
+    for path in sorted(glob.glob(os.path.join(campaign_dir, "*", "check", "result.json"))):
+        result = json.load(open(path))
+        corpus = path.split(os.sep)[-3]
+        units = result["units"]
+        ok = [unit for unit in units if unit.get("ok")]
+
+        def count(key):
+            return sum(1 for unit in ok if unit.get(key))
+
+        structure_equal = sum(1 for unit in ok
+                              if unit["module_structure"] == unit["parsed_structure"])
+        lines.append("Check, %s: %d sources, %d compiled in the three modes. ToFile bitcode "
+                     "equal to ToMemoryBitcode's: %d. compileToModule's module written with its "
+                     "use-list order equal to that bitcode: %d. Text with use-list order "
+                     "equal: %d. Counts equal: %d. Broken modules: %d. Uses of global values "
+                     "held by dead constants: %d in compileToModule's modules, %d in the "
+                     "parsed ones." % (
+                         corpus, len(units), len(ok), count("file_equals_memory"),
+                         count("module_bitcode_equals_memory"), count("ir_text_equal"),
+                         structure_equal,
+                         count("module_broken") + count("parsed_broken"),
+                         sum(unit["module_dead_constant_uses"] for unit in ok),
+                         sum(unit["parsed_dead_constant_uses"] for unit in ok)))
+        # The same first difference in many sources is one difference.
+        kinds = {}
+        for unit in ok:
+            if "first_difference" in unit:
+                difference = unit["first_difference"]
+                kinds.setdefault((difference["module"], difference["parsed"]), []).append(
+                    os.path.basename(unit["file"]))
+        for (module_line, parsed_line), files in sorted(kinds.items(), key=lambda k: -len(k[1])):
+            lines.append("- first difference in %d sources (%s): compileToModule `%s`, "
+                         "parsed `%s`" % (len(files), ", ".join(files[:3]), module_line,
+                                          parsed_line))
+        differing = [unit["first_difference"]["differing_lines"] for unit in ok
+                     if "first_difference" in unit]
+        if differing:
+            lines.append("- lines that differ, compared line by line: %d in all, at most %d in "
+                         "one source" % (sum(differing), max(differing)))
+        lines.append("")
+
+
+def report_command(options):
+    lines = ["### Compilations outside instrumentation", "",
+             "Medians over the repetitions, [minimum-maximum]; every difference compares "
+             "medians.", ""]
+    for campaign in sorted(os.listdir(options.out)):
+        campaign_dir = os.path.join(options.out, campaign)
+        spec_path = os.path.join(campaign_dir, "campaign.json")
+        if not os.path.exists(spec_path):
+            continue
+        spec = json.load(open(spec_path))
+        if campaign == "b1":
+            report_fixed(lines, campaign_dir)
+            continue
+        configs = campaign_configs(campaign, [tuple(bench) for bench in spec["benches"]])
+        report_load(lines, campaign, collect(campaign_dir), configs)
+        if campaign == "b2":
+            report_check(lines, campaign_dir)
+    text = "\n".join(lines) + "\n"
+    Path(options.out, "report.md").write_text(text)
+    print(text)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -358,8 +731,11 @@ def main():
     run.add_argument("--iterations", type=int, default=0)
     run.add_argument("--limit", type=int, default=0, help="the first N sources of each corpus")
     run.add_argument("--deadline-min", type=float, default=240)
+    report = commands.add_parser("report")
+    report.add_argument("--out", required=True)
     options = parser.parse_args()
-    {"corpus": corpus_command, "run": run_command}[options.command](options)
+    {"corpus": corpus_command, "run": run_command, "report": report_command}[options.command](
+        options)
 
 
 if __name__ == "__main__":
