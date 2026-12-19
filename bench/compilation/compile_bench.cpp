@@ -230,6 +230,8 @@ namespace
     {
         double user = 0;
         double system = 0;
+        // Page faults served without reading a disk, as for memory just allocated.
+        int64_t minorFaults = 0;
     };
 
     CpuTimes processCpu()
@@ -237,7 +239,7 @@ namespace
         rusage usage{};
         getrusage(RUSAGE_SELF, &usage);
         auto seconds = [](const timeval& value) { return value.tv_sec + value.tv_usec / 1e6; };
-        return {seconds(usage.ru_utime), seconds(usage.ru_stime)};
+        return {seconds(usage.ru_utime), seconds(usage.ru_stime), usage.ru_minflt};
     }
 
     // ---- Compile database and arguments -----------------------------------------------------
@@ -704,6 +706,7 @@ namespace
             {"load_wall", loadWall},
             {"load_cpu_user", cpuEnd.user - cpuStart.user},
             {"load_cpu_system", cpuEnd.system - cpuStart.system},
+            {"load_minor_faults", cpuEnd.minorFaults - cpuStart.minorFaults},
         };
         root["memory_loaded"] = memorySnapshot();
 #if defined(__GLIBC__)
@@ -726,7 +729,10 @@ namespace
                         consume(*unit.module, counts);
             root["consumer_passes"] = passes;
             root["consumer_wall"] = secondsBetween(consumerStart, Clock::now());
-            root["consumer_cpu_user"] = processCpu().user - consumerCpu.user;
+            const CpuTimes consumerEnd = processCpu();
+            root["consumer_cpu_user"] = consumerEnd.user - consumerCpu.user;
+            root["consumer_cpu_system"] = consumerEnd.system - consumerCpu.system;
+            root["consumer_minor_faults"] = consumerEnd.minorFaults - consumerCpu.minorFaults;
             root["consumer_counts"] = counts.toJson();
             root["memory_consumed"] = memorySnapshot();
         }
