@@ -63,7 +63,7 @@ PHASES = ["Frontend", "Source", "ParseClass", "ParseFunctionDefinition", "Instan
           "InstantiateFunction", "PerformPendingInstantiations", "CodeGen Function", "DebugType",
           "Backend", "Optimizer", "BitcodeWriterPass"]
 PHASE_NOTES = {
-    "Source": "in Frontend: the sources and headers read and parsed, nested parsing included",
+    "Source": "in Frontend: time inside included files, nested parsing included",
     "CodeGen Function": "in Frontend: LLVM IR generated, function by function",
     "DebugType": "in Frontend: debug information of types",
     "Optimizer": "in Backend: the optimization pipeline of the -O level",
@@ -201,14 +201,40 @@ def fresh_dir(path):
     return path
 
 
+def included_seconds(events):
+    """Time inside included files: the union of the trace's Source intervals.
+
+    LLVM 20 opens Source as an asynchronous event and leaves out of its "Total Source"
+    every inclusion that ends while another scope is open, as most C headers do. The
+    trace keeps no event shorter than its granularity, 500 us unless set otherwise."""
+    opened, intervals = {}, []
+    for event in events:
+        if event.get("name") != "Source":
+            continue
+        key = (event.get("pid"), event.get("tid"), event.get("id"))
+        if event.get("ph") == "b":
+            opened[key] = event["ts"]
+        elif event.get("ph") == "e" and key in opened:
+            intervals.append((opened.pop(key), event["ts"]))
+    total = covered = 0
+    for begin, end in sorted(intervals):
+        begin = max(begin, covered)
+        if end > begin:
+            total += end - begin
+            covered = end
+    return total / 1e6
+
+
 def phases_of(trace_dir):
     """Sums the -ftime-trace totals of every source, in seconds."""
     totals = {}
     for path in glob.glob(os.path.join(trace_dir, "*.json")):
-        for event in json.load(open(path))["traceEvents"]:
+        events = json.loads(Path(path).read_text())["traceEvents"]
+        for event in events:
             name = event.get("name", "")
-            if name.startswith("Total "):
+            if name.startswith("Total ") and name != "Total Source":
                 totals[name[6:]] = totals.get(name[6:], 0) + event["dur"] / 1e6
+        totals["Source"] = totals.get("Source", 0) + included_seconds(events)
     return totals
 
 
