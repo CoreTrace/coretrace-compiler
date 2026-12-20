@@ -6,7 +6,7 @@
 //
 //   compile_bench load  --compdb FILE --mode MODE --tmp DIR --out FILE [--treatment T] [--jobs N]
 //                       [--consumer] [--consumer-passes N] [--debug FLAG] [--discard-value-names]
-//                       [--keep-ast] [--time-trace-dir DIR]
+//                       [--keep-ast] [--keep-heap] [--time-trace-dir DIR]
 //   compile_bench fixed --source FILE --kind KIND --iterations N --tmp DIR --out FILE
 //   compile_bench check --compdb FILE --tmp DIR --out FILE
 //
@@ -26,7 +26,9 @@
 // many times as --consumer-passes N says, 1 by default. The modules are then dropped before
 // their contexts, and the memory read after each.
 // --keep-ast has Clang keep the AST while the backend runs, as compileToModule does; its driver
-// asks for the contrary.
+// asks for the contrary. --keep-heap has glibc keep what a compilation frees for the next one,
+// instead of giving it back to the system: three of its settings at once, in one experiment that
+// tells whether this memory matters, not which setting does.
 //
 // fixed times one kind of step, --iterations times in one process, on one small source:
 //   driver           Clang's driver builds the compilation, in this process; nothing runs
@@ -82,6 +84,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
@@ -242,6 +245,21 @@ namespace
         getrusage(RUSAGE_SELF, &usage);
         auto seconds = [](const timeval& value) { return value.tv_sec + value.tv_usec / 1e6; };
         return {seconds(usage.ru_utime), seconds(usage.ru_stime), usage.ru_minflt};
+    }
+
+    // By default glibc gives the free end of an arena back to the system, and maps a large
+    // block on its own: the next compilation then asks for its pages again.
+    void keepFreedMemory()
+    {
+#if defined(__GLIBC__)
+        // The largest threshold glibc picks itself, one that no arena reaches, and the size of
+        // an arena's segment on a 64-bit system. Together: once one of them is set, glibc no
+        // longer adapts the others.
+        if (mallopt(M_MMAP_THRESHOLD, 32 << 20) && mallopt(M_TRIM_THRESHOLD, INT_MAX) &&
+            mallopt(M_TOP_PAD, 64 << 20))
+            return;
+#endif
+        fail("--keep-heap needs glibc's mallopt");
     }
 
     // ---- Compile database and arguments -----------------------------------------------------
@@ -572,6 +590,8 @@ namespace
             fail("unknown treatment " + treatment);
         if (treatment != "none" && mode != "module")
             fail("a treatment applies to the module mode only");
+        if (options.has("keep-heap"))
+            keepFreedMemory();
 
         std::vector<Loaded> loaded(units.size());
         std::vector<UnitResult> results(units.size());
@@ -1060,7 +1080,8 @@ int main(int argc, char** argv)
 {
     const std::string command = argc > 1 ? argv[1] : "";
     if (command == "load")
-        return loadCommand(Options(argc, argv, {"consumer", "discard-value-names", "keep-ast"}));
+        return loadCommand(
+            Options(argc, argv, {"consumer", "discard-value-names", "keep-ast", "keep-heap"}));
     if (command == "fixed")
         return fixedCommand(Options(argc, argv, {}));
     if (command == "check")
