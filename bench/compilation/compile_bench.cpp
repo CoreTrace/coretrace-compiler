@@ -6,7 +6,7 @@
 //
 //   compile_bench load  --compdb FILE --mode MODE --tmp DIR --out FILE [--treatment T] [--jobs N]
 //                       [--consumer] [--consumer-passes N] [--debug FLAG] [--discard-value-names]
-//                       [--time-trace-dir DIR]
+//                       [--keep-ast] [--time-trace-dir DIR]
 //   compile_bench fixed --source FILE --kind KIND --iterations N --tmp DIR --out FILE
 //   compile_bench check --compdb FILE --tmp DIR --out FILE
 //
@@ -25,6 +25,8 @@
 // tree, loops, scalar evolution and memory SSA of each function, the users of each value; as
 // many times as --consumer-passes N says, 1 by default. The modules are then dropped before
 // their contexts, and the memory read after each.
+// --keep-ast has Clang keep the AST while the backend runs, as compileToModule does; its driver
+// asks for the contrary.
 //
 // fixed times one kind of step, --iterations times in one process, on one small source:
 //   driver           Clang's driver builds the compilation, in this process; nothing runs
@@ -277,6 +279,7 @@ namespace
         std::string debug;
         bool keepValueNames = true;
         std::string timeTrace;
+        bool keepAst = false;
     };
 
     // The arguments coretrace-stack-analyzer gives compilerlib for a bitcode compilation
@@ -305,6 +308,8 @@ namespace
             args.push_back("-fno-discard-value-names");
         if (!choices.timeTrace.empty())
             args.push_back("-ftime-trace=" + choices.timeTrace);
+        if (choices.keepAst)
+            args.insert(args.end(), {"-Xclang", "-no-clear-ast-before-backend"});
         args.push_back(unit.file);
         if (!hasCompileOnly)
             args.push_back("-c");
@@ -579,9 +584,10 @@ namespace
             {
                 UnitResult& result = results[i];
                 Loaded& target = loaded[i];
-                ArgumentChoices choices{
-                    options.get("debug"), !options.has("discard-value-names"),
-                    traces.empty() ? std::string() : traces + "/" + std::to_string(i) + ".json"};
+                ArgumentChoices choices{options.get("debug"), !options.has("discard-value-names"),
+                                        traces.empty() ? std::string()
+                                                       : traces + "/" + std::to_string(i) + ".json",
+                                        options.has("keep-ast")};
                 const std::string output = tmp + "/" + std::to_string(i) + ".bc";
                 const std::vector<std::string> args = compileArguments(units[i], choices, output);
                 target.context = std::make_unique<llvm::LLVMContext>();
@@ -1054,7 +1060,7 @@ int main(int argc, char** argv)
 {
     const std::string command = argc > 1 ? argv[1] : "";
     if (command == "load")
-        return loadCommand(Options(argc, argv, {"consumer", "discard-value-names"}));
+        return loadCommand(Options(argc, argv, {"consumer", "discard-value-names", "keep-ast"}));
     if (command == "fixed")
         return fixedCommand(Options(argc, argv, {}));
     if (command == "check")
