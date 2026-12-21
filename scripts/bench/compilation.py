@@ -34,7 +34,7 @@ The first --bench is the reference; each campaign writes its runs under DIR/<cam
 
 The configurations rotate from one repetition to the next. Past the deadline, no run starts.
 The report gives medians over the repetitions, with their minimum and maximum; every
-difference it gives compares medians.
+difference it gives compares medians, but those of b6, which pair two runs of one repetition.
 """
 
 import argparse
@@ -432,6 +432,19 @@ def change(stat, reference):
     return "%+.1f %%" % (100.0 * (stat[0] - reference[0]) / reference[0])
 
 
+def paired_cell(runs, reference, key):
+    """How two configurations differ, from the runs of the same repetition: the median of the
+    differences, their extremes, and how many have the sign of the median."""
+    others = {run["rep"]: run[key] for run in reference}
+    differences = [100.0 * (run[key] - others[run["rep"]]) / others[run["rep"]] for run in runs
+                   if run[key] is not None and others.get(run["rep"])]
+    if not differences:
+        return "-"
+    median, low, high = summary(differences)
+    agreeing = sum(1 for difference in differences if difference * median > 0)
+    return "%+.1f %% [%+.1f to %+.1f] %d/%d" % (median, low, high, agreeing, len(differences))
+
+
 def heap(snapshot, key):
     if not snapshot or "arena_system_bytes" not in snapshot:
         return None
@@ -456,7 +469,7 @@ def load_metrics(rundir):
         return None if value is None else value / 1024
 
     metrics = {
-        "load": result["load_wall"], "compile": total("compile"),
+        "rep": meta["rep"], "load": result["load_wall"], "compile": total("compile"),
         "serialize": total("serialize"), "write": total("write"), "read": total("read"),
         "parse": total("parse"), "cleanup": total("cleanup"), "treatment": total("treatment"),
         "cpu": result["load_cpu_user"] + result["load_cpu_system"],
@@ -606,8 +619,21 @@ def report_b6(lines, found, configs):
                             [cell(stat_of(runs, key), scale, digits)
                              for key, _, scale, digits in B6_MEASURES] +
                             [str(max(run["failures"] for run in runs))])
-        table(lines, ["configuration", "runs"] + [column for _, column, _, _ in B6_MEASURES] +
-              ["failures"], rows)
+        columns = [column for _, column, _, _ in B6_MEASURES]
+        table(lines, ["configuration", "runs"] + columns + ["failures"], rows)
+        # file is what the analyzer uses; the others change one thing in bitcode.
+        for against in ("file", "bitcode"):
+            rows = []
+            for label, _, _ in configs:
+                name, threads = label.split(", ")
+                reference = by_config.get("%s, %s" % (against, threads), [])
+                if name != against and label in by_config:
+                    rows.append([label] + [paired_cell(by_config[label], reference, key)
+                                           for key, _, _, _ in B6_MEASURES])
+            lines += ["Against %s at the same number of threads, in pairs of the same repetition: "
+                      "median of the differences [extremes], and how many repetitions have the "
+                      "sign of the median:" % against, ""]
+            table(lines, ["configuration"] + columns, rows)
 
 
 def report_digests(lines, by_config):
@@ -766,7 +792,7 @@ def report_check(lines, campaign_dir):
 def report_command(options):
     lines = ["### Compilations outside instrumentation", "",
              "Medians over the repetitions, [minimum-maximum]; every difference compares "
-             "medians.", ""]
+             "medians, unless said to be in pairs.", ""]
     for campaign in sorted(os.listdir(options.out)):
         campaign_dir = os.path.join(options.out, campaign)
         spec_path = os.path.join(campaign_dir, "campaign.json")
