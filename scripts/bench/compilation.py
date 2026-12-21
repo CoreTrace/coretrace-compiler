@@ -27,6 +27,10 @@ The first --bench is the reference; each campaign writes its runs under DIR/<cam
   b3  -ftime-trace, apart from the reference runs: the phases of the compilations
   b4  the three modes at 1, 2 and 4 threads: throughput, efficiency, memory
   b5  exploratory: debug information (-g, -gline-tables-only, -g0) and value names
+  b6  why the roundtrip loads faster, at 1 and 2 threads: file, the analyzer's mode, and
+      bitcode as they are; bitcode with the AST kept while the backend runs, then with the
+      freed memory kept for the next source (glibc's settings as one experiment); the
+      roundtrip. System time and page faults tell the causes apart
 
 The configurations rotate from one repetition to the next. Past the deadline, no run starts.
 The report gives medians over the repetitions, with their minimum and maximum; every
@@ -48,7 +52,8 @@ import time
 from pathlib import Path
 
 MODES = ["file", "bitcode", "module"]
-DEFAULT_REPS = {"b0": 6, "b1": 6, "b2": 6, "b3": 3, "b4": 6, "b5": 3}
+# b6: as many as its configurations, so that each runs once at each place of the rotation.
+DEFAULT_REPS = {"b0": 6, "b1": 6, "b2": 6, "b3": 3, "b4": 6, "b5": 3, "b6": 10}
 FIXED_KINDS = ["driver", "cc1", "compile-file", "compile-bitcode", "compile-module",
                "spawn-true", "spawn-cc1", "spawn-driver"]
 ONE_SHOT_KINDS = ["compile-file", "compile-bitcode", "compile-module", "spawn-driver"]
@@ -176,6 +181,15 @@ def campaign_configs(campaign, benches):
                    ("-g0, names discarded", ["--debug", "-g0", "--discard-value-names"])]
         return [(label, reference, ["--mode", "bitcode", "--consumer"] + args)
                 for label, args in choices]
+    if campaign == "b6":
+        choices = [("file", ["--mode", "file"]),
+                   ("bitcode", ["--mode", "bitcode"]),
+                   ("bitcode with the AST kept", ["--mode", "bitcode", "--keep-ast"]),
+                   ("bitcode with the heap kept", ["--mode", "bitcode", "--keep-heap"]),
+                   ("roundtrip", ["--mode", "roundtrip"])]
+        return [("%s, %d thread%s" % (label, jobs, "s" if jobs > 1 else ""), reference,
+                 args + ["--jobs", str(jobs), "--consumer", "--consumer-passes", "3"])
+                for jobs in (1, 2) for label, args in choices]
     raise SystemExit("unknown campaign " + campaign)
 
 
