@@ -24,8 +24,10 @@ options = parser.parse_args()
 steps = ("compile", "serialize", "write", "read", "parse", "cleanup", "treatment")
 units = [dict({step: 1.0 for step in steps}, file=entry["file"], ok=True, bytes=1, sha256="one")
          for entry in json.load(open(options.compdb))]
-json.dump({"load_wall": 7.0, "load_cpu_user": 5.0, "load_cpu_system": 1.0,
-           "failures": 0, "units": units}, open(options.out, "w"))
+json.dump({"load_wall": 7.0, "load_cpu_user": 5.0, "load_cpu_system": 1.25,
+           "load_minor_faults": 3000, "memory_loaded": {"RssAnon_kib": 300 * 1024},
+           "trim_wall": 0.5, "memory_trimmed": {"RssAnon_kib": 200 * 1024},
+           "consumer_wall": 2.0, "failures": 0, "units": units}, open(options.out, "w"))
 """
 
 
@@ -82,6 +84,21 @@ class Campaign(unittest.TestCase):
         ways = [("bitcode", []), ("bitcode", ["--keep-ast"]), ("bitcode", ["--keep-heap"]),
                 ("file", []), ("roundtrip", [])]
         self.assertEqual(sorted(asked), [(jobs,) + way for jobs in "12" for way in ways])
+
+    def test_the_report_of_b6_gives_each_measure_on_its_own(self):
+        self.run_b6("--reps", "2")
+        reported = self.command("report", "--out", str(self.out))
+        self.assertEqual(reported.returncode, 0, reported.stdout)
+        lines = [[cell.strip() for cell in line.strip("|").split("|")]
+                 for line in reported.stdout.splitlines() if line.startswith("|")]
+        row = dict(zip(lines[0], next(line for line in lines if line[0] == "roundtrip, 2 threads")))
+        self.assertGreater(float(row.pop("peak RSS (MiB)").split()[0]), 0)
+        self.assertEqual(row, {
+            "configuration": "roundtrip, 2 threads", "runs": "2", "load (s)": "7.00 [7.00-7.00]",
+            "system (s)": "1.25 [1.25-1.25]", "page faults (thousands)": "3 [3-3]",
+            "analysis (s)": "2.00 [2.00-2.00]", "load, trim and analysis (s)": "9.50 [9.50-9.50]",
+            "RssAnon before trim (MiB)": "300 [300-300]",
+            "RssAnon after trim (MiB)": "200 [200-200]", "failures": "0"})
 
 
 if __name__ == "__main__":

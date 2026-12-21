@@ -399,6 +399,17 @@ def run_command(options):
 # ---- Report -------------------------------------------------------------------------------
 
 MIB = 1024 * 1024
+# What b6 reports: the metric, its column, and the scale and digits of its medians.
+B6_MEASURES = [
+    ("load", "load (s)", 1, 2),
+    ("system", "system (s)", 1, 2),
+    ("faults", "page faults (thousands)", 1e-3, 0),
+    ("consumer", "analysis (s)", 1, 2),
+    ("total", "load, trim and analysis (s)", 1, 2),
+    ("anon_loaded", "RssAnon before trim (MiB)", 1, 0),
+    ("anon_trimmed", "RssAnon after trim (MiB)", 1, 0),
+    ("peak", "peak RSS (MiB)", 1, 0),
+]
 
 
 def summary(values):
@@ -449,7 +460,9 @@ def load_metrics(rundir):
         "serialize": total("serialize"), "write": total("write"), "read": total("read"),
         "parse": total("parse"), "cleanup": total("cleanup"), "treatment": total("treatment"),
         "cpu": result["load_cpu_user"] + result["load_cpu_system"],
+        "system": result["load_cpu_system"], "faults": result.get("load_minor_faults"),
         "consumer": result.get("consumer_wall"),
+        "total": result["load_wall"] + result.get("trim_wall", 0) + result.get("consumer_wall", 0),
         "anon_loaded": rss("memory_loaded"), "anon_trimmed": rss("memory_trimmed"),
         "anon_consumed": rss("memory_consumed"), "anon_released": rss("memory_released"),
         "heap_in_use": heap(result.get("memory_loaded"), "in_use"),
@@ -580,6 +593,21 @@ def report_load(lines, campaign, found, configs):
             report_digests(lines, by_config)
         if campaign == "b3":
             report_phases(lines, by_config)
+
+
+def report_b6(lines, found, configs):
+    for corpus, by_config in found.items():
+        lines += ["#### b6, " + corpus, ""]
+        rows = []
+        for label, _, _ in configs:
+            runs = by_config.get(label, [])
+            if runs:
+                rows.append([label, str(len(runs))] +
+                            [cell(stat_of(runs, key), scale, digits)
+                             for key, _, scale, digits in B6_MEASURES] +
+                            [str(max(run["failures"] for run in runs))])
+        table(lines, ["configuration", "runs"] + [column for _, column, _, _ in B6_MEASURES] +
+              ["failures"], rows)
 
 
 def report_digests(lines, by_config):
@@ -749,6 +777,9 @@ def report_command(options):
             report_fixed(lines, campaign_dir)
             continue
         configs = campaign_configs(campaign, [tuple(bench) for bench in spec["benches"]])
+        if campaign == "b6":
+            report_b6(lines, collect(campaign_dir), configs)
+            continue
         report_load(lines, campaign, collect(campaign_dir), configs)
         if campaign == "b2":
             report_check(lines, campaign_dir)
