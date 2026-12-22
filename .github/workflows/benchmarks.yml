@@ -84,7 +84,7 @@ jobs:
     name: Compilation ${{ matrix.campaign }} (ubuntu-24.04, LLVM 20)
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'compilation'
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
@@ -222,11 +222,11 @@ jobs:
         done
 
     # The configurations rotate from one repetition to the next. Past the deadline, no run
-    # starts and the complete repetitions are kept.
+    # starts. The step fails when the results are not whole; the next ones keep them all the same.
     - name: Measure
-      timeout-minutes: 285
+      timeout-minutes: 315
       run: |
-        args=(--campaign "$CAMPAIGN" --out /work/out --deadline-min 270)
+        args=(--campaign "$CAMPAIGN" --out /work/out --deadline-min 300)
         for version in $(cat /work/versions.txt); do
           args+=(--bench "$version=/work/build/$version/compile_bench")
         done
