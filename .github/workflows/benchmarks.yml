@@ -187,6 +187,7 @@ jobs:
           lscpu | grep -E '^ *(Model name|CPU\(s\)|Thread\(s\) per core|L3 cache):'
           free -m | sed -n 2p
           uname -r
+          echo "transparent huge pages: $(cat /sys/kernel/mm/transparent_hugepage/enabled)"
           ldd --version | head -1
           clang-20 --version | head -1
           cmake --version | head -1
