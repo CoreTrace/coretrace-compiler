@@ -3,6 +3,7 @@
 """Tests compilation.py, compile_bench replaced: python3 scripts/bench/test_compilation.py"""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -11,24 +12,39 @@ from pathlib import Path
 
 import compilation
 
-# Gives what `compile_bench load` writes, without compiling.
+# Gives what `compile_bench load` writes, without compiling. With FAULT, the first source of the
+# roundtrip at 2 threads goes wrong.
 BENCH = """#!/usr/bin/env python3
-import argparse, json
-parser = argparse.ArgumentParser()
+import argparse, json, os
+parser = argparse.ArgumentParser(allow_abbrev=False)
 parser.add_argument("command")
 for name in ("--compdb", "--mode", "--tmp", "--out", "--jobs", "--consumer-passes"):
     parser.add_argument(name)
-for name in ("--consumer", "--keep-ast", "--keep-heap"):
+for name in ("--consumer", "--keep-ast", "--keep-heap", "--discard-value-names"):
     parser.add_argument(name, action="store_true")
-options = parser.parse_args()
+options, debug = parser.parse_known_args()
 steps = ("compile", "serialize", "write", "read", "parse", "cleanup", "treatment")
-units = [dict({step: 1.0 for step in steps}, file=entry["file"], ok=True, bytes=1, sha256="one")
+units = [dict({step: 1.0 for step in steps}, file=entry["file"], ok=True, bytes=1)
          for entry in json.load(open(options.compdb))]
+if options.mode != "module":
+    for unit in units:
+        unit["sha256"] = "bitcode %s %s" % (debug, options.discard_value_names)
+if options.mode == "roundtrip" and options.jobs == "2":
+    fault = os.environ.get("FAULT")
+    if fault == "failure":
+        units[0].update(ok=False, error="a.cpp:1:1: error: no\\nmore")
+    elif fault == "no digest":
+        del units[0]["sha256"]
+    elif fault == "other bitcode":
+        units[0]["sha256"] = "other"
+    elif fault == "no source":
+        del units[0]
 json.dump({"load_wall": 7.0 if options.mode == "roundtrip" else 8.0,
            "load_cpu_user": 5.0, "load_cpu_system": 1.25,
            "load_minor_faults": 3000, "memory_loaded": {"RssAnon_kib": 300 * 1024},
            "trim_wall": 0.5, "memory_trimmed": {"RssAnon_kib": 200 * 1024},
-           "consumer_wall": 2.0, "failures": 0, "units": units}, open(options.out, "w"))
+           "consumer_wall": 2.0, "failures": sum(not unit["ok"] for unit in units),
+           "units": units}, open(options.out, "w"))
 """
 
 
@@ -73,14 +89,16 @@ class Campaign(unittest.TestCase):
         (self.directory / "two.json").write_text(json.dumps(
             [{"directory": "/", "file": "/%s.cpp" % name, "arguments": []} for name in "ab"]))
 
-    def command(self, *arguments):
+    def command(self, *arguments, fault=""):
         return subprocess.run([sys.executable, "-B", compilation.__file__, *arguments],
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              env=dict(os.environ, FAULT=fault))
 
-    def run_b6(self, *arguments):
-        return self.command("run", "--campaign", "b6", "--out", str(self.out),
+    def run_b6(self, *arguments, campaign="b6", fault=""):
+        return self.command("run", "--campaign", campaign, "--out", str(self.out),
                             "--bench", "v=%s" % (self.directory / "bench"),
-                            "--corpus", "two=%s" % (self.directory / "two.json"), *arguments)
+                            "--corpus", "two=%s" % (self.directory / "two.json"), *arguments,
+                            fault=fault)
 
     def reported_rows(self, configuration):
         """The rows of a configuration in the report, one per table, by column."""
@@ -128,6 +146,38 @@ class Campaign(unittest.TestCase):
         for row in self.reported_rows("roundtrip, 2 threads")[1:]:
             self.assertEqual(row["load (s)"], "-12.5 % [-12.5 to -12.5] 2/2")
             self.assertEqual(row["analysis (s)"], "+0.0 % [+0.0 to +0.0] 0/2")
+
+    def test_a_campaign_that_is_not_whole_fails_and_keeps_its_results(self):
+        run = "two, roundtrip, 2 threads, repetition 0"
+        for fault, problem in (
+                ("failure", run + ": /a.cpp failed: a.cpp:1:1: error: no"),
+                ("no digest", run + ": /a.cpp has no digest"),
+                ("no source", run + ": /a.cpp is missing"),
+                ("other bitcode", "/a.cpp has 2 different bitcodes: two, file, 1 thread, "
+                                  "repetition 0; " + run)):
+            with self.subTest(fault):
+                ran = self.run_b6("--reps", "1", fault=fault)
+                self.assertEqual(ran.returncode, 1, ran.stdout)
+                self.assertIn(problem + "\n", ran.stdout)
+                self.assertEqual(len(list(self.out.glob("b6/two/*/rep0/meta.json"))), 10)
+                self.assertIn("- " + problem + "\n",
+                              self.command("report", "--out", str(self.out)).stdout)
+
+    def test_a_campaign_cut_short_by_its_deadline_fails(self):
+        ran = self.run_b6("--reps", "1", "--deadline-min", "0")
+        self.assertEqual(ran.returncode, 1, ran.stdout)
+        self.assertIn("two, file, 1 thread, repetition 0: no result\n", ran.stdout)
+
+    def test_a_campaign_without_a_source_fails(self):
+        (self.directory / "two.json").write_text("[]")
+        ran = self.run_b6("--reps", "1")
+        self.assertEqual(ran.returncode, 1, ran.stdout)
+        self.assertIn("no source\n", ran.stdout)
+
+    def test_a_mode_without_bitcode_or_other_options_is_no_problem(self):
+        for campaign in ("b4", "b5"):
+            ran = self.run_b6("--reps", "1", campaign=campaign)
+            self.assertEqual(ran.returncode, 0, ran.stdout)
 
 
 if __name__ == "__main__":

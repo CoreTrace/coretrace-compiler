@@ -33,6 +33,9 @@ The first --bench is the reference; each campaign writes its runs under DIR/<cam
       roundtrip. System time and page faults tell the causes apart
 
 The configurations rotate from one repetition to the next. Past the deadline, no run starts.
+But for b1, the command fails, its results kept, when they are not whole: a run or a source
+missing, a compilation that failed, a digest missing, or two configurations that must give the
+same bitcode and do not.
 The report gives medians over the repetitions, with their minimum and maximum; every
 difference it gives compares medians, but those of b6, which pair two runs of one repetition.
 """
@@ -305,6 +308,45 @@ def run_load_campaign(options, out, benches, corpora, deadline):
                                                           result["mismatches"]), flush=True)
 
 
+def problems(campaign_dir):
+    """Why the results of a campaign are not whole, from what it kept."""
+    spec = json.load(open(os.path.join(campaign_dir, "campaign.json")))
+    found, bitcodes = [], {}
+    if not any(spec["sources"].values()):
+        found.append("no source")
+    for label, bench, args in campaign_configs(spec["campaign"], spec["benches"]):
+        gives_bitcode = args[args.index("--mode") + 1] != "module"
+        # What decides the bitcode of a source: compilerlib's version and the options of the IR.
+        choices = (bench, *(arg for arg in args
+                            if arg.startswith("-g") or arg == "--discard-value-names"))
+        for corpus, sources in spec["sources"].items():
+            for rep in range(spec["reps"]):
+                run = "%s, %s, repetition %d" % (corpus, label, rep)
+                path = os.path.join(campaign_dir, corpus, slug(label), "rep%d" % rep,
+                                    "result.json")
+                if not os.path.exists(path):
+                    found.append(run + ": no result")
+                    continue
+                units = {unit["file"]: unit for unit in json.load(open(path))["units"]}
+                for source in sources:
+                    unit = units.get(source)
+                    if unit is None:
+                        found.append("%s: %s is missing" % (run, source))
+                    elif not unit["ok"]:
+                        found.append("%s: %s failed: %s" % (
+                            run, source, unit.get("error", "").split("\n")[0]))
+                    elif gives_bitcode and not unit.get("sha256"):
+                        found.append("%s: %s has no digest" % (run, source))
+                    elif gives_bitcode:
+                        bitcodes.setdefault((corpus, source, choices), {}).setdefault(
+                            unit["sha256"], run)
+    for (_, source, _), runs in bitcodes.items():
+        if len(runs) > 1:
+            found.append("%s has %d different bitcodes: %s" % (
+                source, len(runs), "; ".join(runs.values())))
+    return found
+
+
 def strace_counts(command, rundir):
     """System calls by name, and temporary files created, of one traced process."""
     log = os.path.join(rundir, "strace.log")
@@ -387,13 +429,19 @@ def run_command(options):
     corpora = [(name, limited_compdb(path, options.limit, out)) for name, path in corpora]
     options.reps = options.reps or DEFAULT_REPS[options.campaign]
     json.dump({"campaign": options.campaign, "benches": benches, "corpora": corpora,
-               "reps": options.reps, "iterations": options.iterations, "limit": options.limit},
+               "reps": options.reps, "iterations": options.iterations, "limit": options.limit,
+               "sources": {name: [entry["file"] for entry in json.load(open(path))]
+                           for name, path in corpora}},
               open(os.path.join(out, "campaign.json"), "w"), indent=1)
     deadline = time.monotonic() + options.deadline_min * 60
     if options.campaign == "b1":
         run_fixed_campaign(options, out, benches, deadline)
     else:
         run_load_campaign(options, out, benches, corpora, deadline)
+        found = problems(out)
+        if found:
+            print("\n".join(["the results are not whole:"] + found))
+            sys.exit(1)
 
 
 # ---- Report -------------------------------------------------------------------------------
@@ -608,6 +656,16 @@ def report_load(lines, campaign, found, configs):
             report_phases(lines, by_config)
 
 
+def report_problems(lines, campaign_dir):
+    found = problems(campaign_dir)
+    if found:
+        lines += ["**The results are not whole, nor to be compared: %d problems.**" % len(found),
+                  "", *("- " + problem for problem in found[:20]), ""]
+    else:
+        lines += ["Every run and source is there, no compilation failed, and the configurations "
+                  "that must give the same bitcode do.", ""]
+
+
 def report_b6(lines, found, configs):
     for corpus, by_config in found.items():
         lines += ["#### b6, " + corpus, ""]
@@ -802,6 +860,7 @@ def report_command(options):
         if campaign == "b1":
             report_fixed(lines, campaign_dir)
             continue
+        report_problems(lines, campaign_dir)
         configs = campaign_configs(campaign, [tuple(bench) for bench in spec["benches"]])
         if campaign == "b6":
             report_b6(lines, collect(campaign_dir), configs)
