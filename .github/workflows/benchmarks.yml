@@ -21,7 +21,7 @@ on:
         options: [instrumentation, compilation]
         default: instrumentation
       campaigns:
-        description: 'compilation: the campaigns, a JSON list of b0 to b5'
+        description: 'compilation: the campaigns, a JSON list of b0 to b6'
         default: '["b0", "b1", "b2", "b3", "b4", "b5"]'
       repetitions:
         description: "compilation: repetitions of each measure, 0 for each campaign's own"
@@ -137,6 +137,7 @@ jobs:
         case "$CAMPAIGN" in
           b1) corpora= ;;
           b4) corpora="lua analyzer" ;;
+          b6) corpora=analyzer ;;
           *) corpora="lua sqlite analyzer" ;;
         esac
         echo "$corpora" > /work/corpora.txt
