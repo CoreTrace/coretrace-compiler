@@ -15,7 +15,7 @@ import compilation
 # Gives what `compile_bench load` writes, without compiling. With FAULT, the first source of the
 # roundtrip at 2 threads goes wrong.
 BENCH = """#!/usr/bin/env python3
-import argparse, json, os
+import argparse, json, os, sys
 parser = argparse.ArgumentParser(allow_abbrev=False)
 parser.add_argument("command")
 for name in ("--compdb", "--mode", "--tmp", "--out", "--jobs", "--consumer-passes"):
@@ -31,7 +31,9 @@ if options.mode != "module":
         unit["sha256"] = "bitcode %s %s" % (debug, options.discard_value_names)
 if options.mode == "roundtrip" and options.jobs == "2":
     fault = os.environ.get("FAULT")
-    if fault == "failure":
+    if fault == "crash":
+        sys.exit("out of memory")
+    elif fault == "failure":
         units[0].update(ok=False, error="a.cpp:1:1: error: no\\nmore")
     elif fault == "no digest":
         del units[0]["sha256"]
@@ -150,6 +152,7 @@ class Campaign(unittest.TestCase):
     def test_a_campaign_that_is_not_whole_fails_and_keeps_its_results(self):
         run = "two, roundtrip, 2 threads, repetition 0"
         for fault, problem in (
+                ("crash", run + ": exited with 1"),
                 ("failure", run + ": /a.cpp failed: a.cpp:1:1: error: no"),
                 ("no digest", run + ": /a.cpp has no digest"),
                 ("no source", run + ": /a.cpp is missing"),

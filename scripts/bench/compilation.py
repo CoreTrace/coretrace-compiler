@@ -33,9 +33,9 @@ The first --bench is the reference; each campaign writes its runs under DIR/<cam
       roundtrip. System time and page faults tell the causes apart
 
 The configurations rotate from one repetition to the next. Past the deadline, no run starts.
-But for b1, the command fails, its results kept, when they are not whole: a run or a source
-missing, a compilation that failed, a digest missing, or two configurations that must give the
-same bitcode and do not.
+Except for b1, the command then fails if the results are not whole, and keeps them: a run or a
+source missing, a run that crashed, a compilation that failed, a digest missing, or two
+configurations that must give the same bitcode and do not.
 The report gives medians over the repetitions, with their minimum and maximum; every
 difference it gives compares medians, but those of b6, which pair two runs of one repetition.
 """
@@ -196,8 +196,9 @@ def campaign_configs(campaign, benches):
     raise SystemExit("unknown campaign " + campaign)
 
 
-def run_process(command, rundir, env_tmp):
-    """Runs command with its own temporary directory; returns wall seconds and peak RSS."""
+def run_process(command, rundir, env_tmp, check=True):
+    """Runs command with its own temporary directory; returns wall seconds, peak RSS and exit
+    code. An error ends the campaign, unless check is False."""
     env = dict(os.environ, TMPDIR=env_tmp + "/")
     with open(os.path.join(rundir, "stdout.txt"), "wb") as out, \
             open(os.path.join(rundir, "stderr.txt"), "wb") as err:
@@ -206,7 +207,7 @@ def run_process(command, rundir, env_tmp):
         _, status, usage = os.wait4(process.pid, 0)
         wall = time.monotonic() - start
     code = os.waitstatus_to_exitcode(status)
-    if code != 0:
+    if check and code != 0:
         tail = open(os.path.join(rundir, "stderr.txt"), errors="replace").read()[-2000:]
         raise SystemExit("%s exited with %d:\n%s" % (command[:2], code, tail))
     return {"wall": wall, "maxrss_kib": usage.ru_maxrss, "exit": code}
@@ -281,16 +282,21 @@ def run_load_campaign(options, out, benches, corpora, deadline):
                 command += [traces if arg == TRACE_DIR else arg for arg in args]
                 if TRACE_DIR in args:
                     os.makedirs(traces)
-                meta = run_process(command, rundir, os.path.join(rundir, "tmp"))
+                # The other runs still tell something when one crashes.
+                meta = run_process(command, rundir, os.path.join(rundir, "tmp"), check=False)
                 meta.update({"campaign": options.campaign, "corpus": corpus, "config": label,
                              "rep": rep, "command": command[1:]})
+                json.dump(meta, open(os.path.join(rundir, "meta.json"), "w"))
+                if meta["exit"] != 0:
+                    print("%s rep %d %-8s %-38s exited with %d" % (
+                        options.campaign, rep, corpus, label, meta["exit"]), flush=True)
+                    continue
                 if TRACE_DIR in args:
                     json.dump(phases_of(traces), open(os.path.join(rundir, "phases.json"), "w"))
                     with tarfile.open(os.path.join(rundir, "traces.tar.gz"), "w:gz") as tar:
                         tar.add(traces, arcname="traces")
                     shutil.rmtree(traces)
                 shutil.rmtree(os.path.join(rundir, "tmp"), ignore_errors=True)
-                json.dump(meta, open(os.path.join(rundir, "meta.json"), "w"))
                 result = json.load(open(os.path.join(rundir, "result.json")))
                 print("%s rep %d %-8s %-38s load %7.2f s  failures %d  process %7.2f s" % (
                     options.campaign, rep, corpus, label, result["load_wall"],
@@ -322,12 +328,16 @@ def problems(campaign_dir):
         for corpus, sources in spec["sources"].items():
             for rep in range(spec["reps"]):
                 run = "%s, %s, repetition %d" % (corpus, label, rep)
-                path = os.path.join(campaign_dir, corpus, slug(label), "rep%d" % rep,
-                                    "result.json")
-                if not os.path.exists(path):
+                rundir = os.path.join(campaign_dir, corpus, slug(label), "rep%d" % rep)
+                if not os.path.exists(os.path.join(rundir, "meta.json")):
                     found.append(run + ": no result")
                     continue
-                units = {unit["file"]: unit for unit in json.load(open(path))["units"]}
+                code = json.load(open(os.path.join(rundir, "meta.json")))["exit"]
+                if code != 0:
+                    found.append("%s: exited with %d" % (run, code))
+                    continue
+                result = json.load(open(os.path.join(rundir, "result.json")))
+                units = {unit["file"]: unit for unit in result["units"]}
                 for source in sources:
                     unit = units.get(source)
                     if unit is None:
@@ -548,7 +558,7 @@ def collect(campaign_dir):
     found = {}
     for meta_path in sorted(glob.glob(os.path.join(campaign_dir, "*", "*", "rep*", "meta.json"))):
         meta = json.load(open(meta_path))
-        if "corpus" not in meta:
+        if "corpus" not in meta or meta["exit"] != 0:
             continue
         found.setdefault(meta["corpus"], {}).setdefault(meta["config"], []).append(
             load_metrics(os.path.dirname(meta_path)))
