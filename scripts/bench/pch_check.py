@@ -2,14 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """What the precompiled headers of pch.py change, for the campaign b7a.
 
+  pch_check.py check --corpus FILE --pch DIR --bench PATH --llvm-bin DIR --out DIR [--jobs N]
   pch_check.py traps --clang PATH --out DIR
 
+check compiles every source alone, then with each kind of precompiled header, and compares the
+modules, as ir_compare.py does, and Clang's diagnostics, all the warnings asked for (-Weverything).
 traps compiles small programs, alone and with a precompiled header, to see which changes Clang
 refuses, and which it lets through without a word.
 Each writes a JSON file of its name in DIR, and prints a table.
 """
 
 import argparse
+import collections
 import json
 import os
 import shutil
@@ -17,7 +21,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ir_compare import write_table
+from ir_compare import compare_sources, load, write_table
+
+WAYS = ["prefix", "prefix-instantiated", "strict", "strict-instantiated", "common",
+        "common-instantiated"]
 
 
 # ---- Comparisons ----------------------------------------------------------------------------
@@ -30,6 +37,103 @@ def verdict(alone, after):
     if after[0] is None:
         return "refused"
     return "same code" if alone[0] == after[0] else "other code, silently"
+
+
+# ---- check ----------------------------------------------------------------------------------
+
+def with_arguments(units, more):
+    return [dict(unit, arguments=unit["arguments"] + more) for unit in units]
+
+
+def plan_with_arguments(path, more):
+    plan = json.loads(Path(path).read_text())
+    return dict(plan, headers=with_arguments(plan["headers"], more))
+
+
+def with_plan(path):
+    return ["--pch", path] if path else []
+
+
+def check_command(options):
+    units = json.loads(Path(options.corpus).read_text())
+    ways = [way for way in WAYS if os.path.exists(os.path.join(options.pch, way + ".json"))]
+    plans = {way: os.path.join(options.pch, way + ".json") for way in ways}
+    results = {}
+    for way in ["alone"] + ways:
+        results[way] = load(options.bench, options.corpus, os.path.join(options.out, way),
+                            options.jobs, more=["--keep-bitcode", *with_plan(plans.get(way))])
+    count = len(units)
+    compared = compare_sources(options.llvm_bin, options.out, count, ways, jobs=options.jobs)
+
+    # Again with every warning, on the sources and on the headers: each way in a directory of
+    # its own, dropped once read.
+    warned = os.path.join(options.out, "warned")
+    asked = {"alone": None}
+    os.makedirs(warned, exist_ok=True)
+    corpus = os.path.join(warned, "corpus.json")
+    Path(corpus).write_text(json.dumps(with_arguments(units, ["-Weverything"])))
+    for way in ways:
+        asked[way] = os.path.join(warned, way + ".json")
+        Path(asked[way]).write_text(json.dumps(plan_with_arguments(plans[way], ["-Weverything"])))
+    diagnostics = {}
+    for way in ["alone"] + ways:
+        directory = os.path.join(warned, way)
+        ran = load(options.bench, corpus, directory, options.jobs, more=with_plan(asked[way]))
+        diagnostics[way] = {unit["file"]: unit.get("diagnostics", unit.get("error", ""))
+                            for unit in ran["units"]}
+        diagnostics[way]["headers"] = "".join(header["diagnostics"]
+                                              for header in ran.get("headers", []))
+        shutil.rmtree(directory)
+
+    found = {"sources": count, "warnings_alone": sum(
+        text.count("warning:") for text in diagnostics["alone"].values()), "ways": {}}
+    for way in ways:
+        users = json.loads(Path(plans[way]).read_text())["sources"]
+        facts = {"with_a_precompiled_header": len(users),
+                 "failures": [unit["file"] for unit in results[way]["units"] if not unit["ok"]],
+                 "code": collections.Counter(), "same_diagnostics": 0, "headers_warn": "",
+                 "same_debug_information": 0, "sources": {}}
+        facts["headers_warn"] = diagnostics[way].pop("headers")
+        totals = {"lost": collections.Counter(), "new": collections.Counter()}
+        for unit, comparisons in zip(units, compared):
+            file, comparison = unit["file"], comparisons.get(way)
+            same = diagnostics[way][file] == diagnostics["alone"][file]
+            facts["same_diagnostics"] += same
+            if comparison is None:
+                continue
+            facts["code"][comparison["code"]] += 1
+            debug = comparison["debug"]
+            facts["same_debug_information"] += not any(debug.values())
+            for side in totals:
+                totals[side].update(debug[side])
+            if comparison["code"] != "identical" or any(debug.values()) or not same:
+                facts["sources"][file] = dict(comparison, same_diagnostics=same)
+        facts.update({side: dict(kinds.most_common()) for side, kinds in totals.items()})
+        for change in ("incomplete", "completed", "members"):
+            names = collections.Counter(name for source in facts["sources"].values()
+                                        for name in source["debug"][change])
+            facts[change] = dict(names.most_common())
+        found["ways"][way] = facts
+    diagnostics["alone"].pop("headers")
+    Path(options.out, "check.json").write_text(json.dumps(found, indent=1))
+
+    lines = ["Against each of the %d sources compiled alone (%d warnings with -Weverything):" % (
+        count, found["warnings_alone"]), "",
+             "| precompiled headers | sources that have one | failures | code identical | other "
+             "names or order of uses only | code different | same Clang diagnostics | same debug "
+             "information | types that lose their definition | that gain it | with other members |",
+             "|" + "---|" * 11]
+    for way, facts in found["ways"].items():
+        lines.append("| %s |" % " | ".join(map(str, (
+            way, facts["with_a_precompiled_header"], len(facts["failures"]),
+            facts["code"]["identical"], facts["code"]["other local names or order of uses"],
+            facts["code"]["different"], facts["same_diagnostics"],
+            facts["same_debug_information"], len(facts["incomplete"]), len(facts["completed"]),
+            len(facts["members"])))))
+    lines += ["", "Nodes of debug information that only one side has, over the sources:", ""]
+    lines += ["- %s: gone %s; new %s" % (way, facts["lost"] or "none", facts["new"] or "none")
+              for way, facts in found["ways"].items()]
+    write_table(options.out, "check", lines)
 
 
 # ---- traps ----------------------------------------------------------------------------------
@@ -170,13 +274,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name, needed in (("traps", ["--clang"]),):
+    for name, needed in (("check", ["--corpus", "--pch", "--bench", "--llvm-bin"]),
+                         ("traps", ["--clang"])):
         command = commands.add_parser(name)
         for option in needed + ["--out"]:
             command.add_argument(option, required=True)
+        command.add_argument("--jobs", type=int, default=os.cpu_count())
     options = parser.parse_args()
     os.makedirs(options.out, exist_ok=True)
-    {"traps": traps_command}[options.command](options)
+    {"check": check_command, "traps": traps_command}[options.command](options)
 
 
 if __name__ == "__main__":
