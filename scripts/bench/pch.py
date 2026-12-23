@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""What precompiled headers that several sources share can hold, for the campaign b7a: what the
-parser reads of a source, from clang -E, and how a precompiled header changes it.
+"""Precompiled headers that the sources of a corpus can share, for the campaign b7a: groups of
+sources whose text, from clang -E, begins the same. Clang reads a precompiled header before the
+source, so what it holds comes first, whatever the source includes first.
 """
 
 import collections
@@ -11,6 +12,11 @@ import re
 
 MARK = re.compile(r'^# (\d+) "((?:[^"\\]|\\.)*)"((?: \d)*)$')
 INCLUSION = re.compile(r'^\s*#\s*include\s*(<[^>]+>|"[^"]+")')
+# Headers a library keeps for its own ones, and files that are no header.
+INTERNAL = re.compile(r"(^|/)(asm|asm-generic|backward|bits|debug|ext|gnu|linux|pstl)/"
+                      r"|(^|/)__|\.(def|inc|tcc)$")
+
+Group = collections.namedtuple("Group", "sources headers")
 
 
 # ---- What the parser reads ------------------------------------------------------------------
@@ -97,3 +103,46 @@ def direct_inclusions(text):
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     matches = (INCLUSION.match(line) for line in text.splitlines())
     return [match[1] for match in matches if match]
+
+
+# ---- Names ----------------------------------------------------------------------------------
+
+def spelled(path, search):
+    """The shortest name between angle brackets that brings this header, None if none does."""
+    names = [path[len(directory) + 1:] for directory in search if path.startswith(directory + "/")]
+    return min(names, key=len, default=None)
+
+
+def internal(name):
+    return bool(INTERNAL.search(name))
+
+
+# ---- Groups ---------------------------------------------------------------------------------
+
+def prefix_groups(readings, name, smallest=1):
+    stops = {}
+    for source, reading in readings.items():
+        # Where several headers end without text between them, there is one place, not several.
+        for headers, size, digest in {stop[2]: stop for stop in reading.stops}.values():
+            system = [name(header) for header in headers if header in reading.system]
+            if size >= smallest and all(short and not internal(short) for short in system):
+                stops.setdefault(digest, Group([], headers)).sources.append(source)
+    size_of = {digest: size for reading in readings.values() for _, size, digest in reading.stops}
+    chosen = {}
+
+    def gain(digest):
+        """The text not read again, less the one reading that makes the header."""
+        return sum(max(0, size_of[digest] - size_of.get(chosen.get(source), 0))
+                   for source in stops[digest].sources) - size_of[digest]
+
+    while stops:
+        best = max(sorted(stops), key=gain)
+        if gain(best) <= 0:
+            break
+        for source in stops[best].sources:
+            if size_of[best] > size_of.get(chosen.get(source), 0):
+                chosen[source] = best
+    groups = [Group(sorted(source for source in chosen if chosen[source] == digest),
+                    stops[digest].headers) for digest in sorted(set(chosen.values()))]
+    return sorted((group for group in groups if len(group.sources) > 1),
+                  key=lambda group: (-len(group.sources), group.sources))

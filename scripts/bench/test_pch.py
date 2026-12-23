@@ -30,7 +30,78 @@ def preprocessed(name, *items):
 
 
 STRING = ("/usr/include/c++/13/string", ["class string;"])
+VECTOR = ("/usr/include/c++/13/vector", [
+    ("/usr/include/c++/13/bits/stl_vector.h", ["class vector;"]), "class vector_bool;"])
 MAP = ("/usr/include/c++/13/map", ["class map;"])
+SEARCH = ["/usr/include/c++/13", "/usr/include"]
+
+
+def reading(name, *items):
+    return pch.Reading(preprocessed(name, *items))
+
+
+def name(path):
+    return pch.spelled(path, SEARCH)
+
+
+class TruePrefixes(unittest.TestCase):
+    def test_a_header_without_text_of_its_own_stands_for_what_it_includes(self):
+        # Each source begins with its own header, which begins with the same two.
+        one = reading("one.cpp", ("one.hpp", [STRING, VECTOR, "struct One;"]), "int one;")
+        two = reading("two.cpp", ("two.hpp", [STRING, VECTOR, "struct Two;"]), "int two;")
+        groups = pch.prefix_groups({"one.cpp": one, "two.cpp": two}, name)
+        self.assertEqual([(group.sources, group.headers) for group in groups],
+                         [(["one.cpp", "two.cpp"], [STRING[0], VECTOR[0]])])
+
+    def test_the_same_headers_in_another_order_are_no_true_prefix(self):
+        one = reading("one.cpp", STRING, VECTOR, "int one;")
+        two = reading("two.cpp", VECTOR, STRING, "int two;")
+        self.assertEqual(pch.prefix_groups({"one.cpp": one, "two.cpp": two}, name), [])
+
+    def test_a_header_whose_text_depends_on_a_macro_is_no_true_prefix(self):
+        one = reading("one.cpp", ("/usr/include/c.h", ["int f();"]), "int one;")
+        two = reading("two.cpp", ("/usr/include/c.h", ["int f(int);"]), "int two;")
+        self.assertEqual(pch.prefix_groups({"one.cpp": one, "two.cpp": two}, name), [])
+
+    def test_a_prefix_does_not_end_after_an_internal_header(self):
+        # The same first half of vector, whose second half depends on a macro.
+        first = VECTOR[1][0]
+        one = reading("one.cpp", (VECTOR[0], [first, "class vector_bool;"]), "int one;")
+        two = reading("two.cpp", (VECTOR[0], [first, "class other;"]), "int two;")
+        self.assertEqual(pch.prefix_groups({"one.cpp": one, "two.cpp": two}, name), [])
+
+    def test_a_source_counts_once_for_a_prefix_however_many_headers_end_there(self):
+        # Three headers end after small, which its 30 letters must not make three times worthier
+        # than the 50 letters of both.
+        small, large = ("/usr/include/small.h", ["s" * 30]), ("/usr/include/large.h", ["l" * 20])
+        readings = {source: reading(source, ("a.hpp", [("b.hpp", [small])]), large, source)
+                    for source in ("one.cpp", "two.cpp")}
+        self.assertEqual([group.headers for group in pch.prefix_groups(readings, name)],
+                         [[small[0], large[0]]])
+
+    def test_a_prefix_ends_before_the_text_of_the_source(self):
+        one = reading("one.cpp", STRING, "int a;", VECTOR)
+        two = reading("two.cpp", STRING, "int a;", VECTOR)
+        groups = pch.prefix_groups({"one.cpp": one, "two.cpp": two}, name)
+        self.assertEqual([group.headers for group in groups], [[STRING[0]]])
+
+
+class Spelling(unittest.TestCase):
+    def test_a_header_is_named_as_a_source_names_it(self):
+        self.assertEqual(pch.spelled("/usr/include/c++/13/string", SEARCH), "string")
+        self.assertEqual(pch.spelled("/usr/include/sys/types.h", SEARCH), "sys/types.h")
+        self.assertIsNone(pch.spelled("/home/project/a.hpp", SEARCH))
+        # A directory inside another one, whatever their order.
+        self.assertEqual(pch.spelled("/usr/include/x86_64-linux-gnu/sys/types.h",
+                                     ["/usr/include", "/usr/include/x86_64-linux-gnu"]),
+                         "sys/types.h")
+
+    def test_the_internal_headers_of_a_library_are_not_named(self):
+        for name in ("bits/stl_vector.h", "x86_64-linux-gnu/bits/types.h", "ext/concurrence.h",
+                     "__stddef_size_t.h", "llvm/IR/Instruction.def", "bits/vector.tcc"):
+            self.assertTrue(pch.internal(name), name)
+        for name in ("vector", "stdint.h", "sys/types.h", "llvm/IR/Module.h", "llvm-c/Types.h"):
+            self.assertFalse(pch.internal(name), name)
 
 
 class Texts(unittest.TestCase):
