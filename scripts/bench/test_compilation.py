@@ -231,6 +231,16 @@ class Campaign(unittest.TestCase):
                                                                 ("2", "2 threads"))})
         self.assertEqual(len(self.reported_rows("compilerlib on fedora, 1 thread")), 2)
 
+    def test_a_corpus_gives_every_source_the_arguments_added_to_it(self):
+        (self.directory / "a.c").write_text("")
+        (self.directory / "b.c").write_text("")
+        out = self.directory / "lua.json"
+        made = self.command("corpus", "lua", "--src", str(self.directory), "--out", str(out),
+                            "--argument=--target=x86_64-pc-linux-gnu", "--argument=-fPIE")
+        self.assertEqual(made.returncode, 0, made.stdout)
+        self.assertEqual([unit["arguments"][-3:] for unit in json.loads(out.read_text())],
+                         [["-c", "--target=x86_64-pc-linux-gnu", "-fPIE"]] * 2)
+
     def test_a_campaign_cut_short_by_its_deadline_fails(self):
         ran = self.run_b6("--reps", "1", "--deadline-min", "0")
         self.assertEqual(ran.returncode, 1, ran.stdout)

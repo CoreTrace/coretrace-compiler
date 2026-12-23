@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Measures compilerlib's compilations outside instrumentation, with bench/compilation's program.
 
-  compilation.py corpus lua|sqlite --src DIR --out FILE
-  compilation.py corpus analyzer --root DIR --build DIR --out FILE
+  compilation.py corpus lua|sqlite --src DIR --out FILE [--argument=ARG ...]
+  compilation.py corpus analyzer --root DIR --build DIR --out FILE [--argument=ARG ...]
   compilation.py run --campaign NAME --out DIR --bench NAME=PATH [--bench ...]
                      [--corpus NAME=FILE ...] [--reps N] [--iterations N] [--limit N]
                      [--deadline-min M] [--pch DIR] [--clang NAME=PATH ...]
@@ -12,7 +12,8 @@
 A corpus is a compile database of absolute directories and files, with the arguments
 coretrace-stack-analyzer keeps of each command: no compiler, output, dependency file or source.
 lua: the sources of Lua with the options of its makefile; sqlite: the amalgamation, -O2;
-analyzer: the analyzer's own sources, as its build directory compiles them.
+analyzer: the analyzer's own sources, as its build directory compiles them. Each --argument is
+added to every command, as the target and the code model that builds of Clang choose differently.
 The first --bench is the reference; each campaign writes its runs under DIR/<campaign>:
 
   b0  every --bench (versions of compilerlib) in the three modes file, bitcode and module:
@@ -150,6 +151,8 @@ def corpus_command(options):
         entries.sort(key=lambda entry: entry["file"])
     if not entries:
         sys.exit("no source for the corpus " + options.name)
+    for entry in entries:
+        entry["arguments"] += options.argument
     json.dump(entries, open(options.out, "w"), indent=1)
     print("%s: %d sources" % (options.name, len(entries)))
 
@@ -937,6 +940,7 @@ def main():
     corpus.add_argument("--src")
     corpus.add_argument("--root")
     corpus.add_argument("--build")
+    corpus.add_argument("--argument", action="append", default=[])
     corpus.add_argument("--out", required=True)
     run = commands.add_parser("run")
     run.add_argument("--campaign", required=True, choices=sorted(DEFAULT_REPS))
