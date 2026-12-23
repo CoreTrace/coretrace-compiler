@@ -8,6 +8,7 @@
 #   fedora      the packages of Fedora 43: a profile (PGO) and ThinLTO
 #   llvm.org    the archive of the LLVM project: a profile, ThinLTO and BOLT. Its libraries hold
 #               LLVM bitcode instead of machine code, and need its libc++
+#   apt-static  apt.llvm.org's own static libraries, where its packages choose the shared ones
 #
 #   llvm_builds.sh unpack <directory> <name>...   gives <directory>/<name>/{bin,include,lib...}
 #
@@ -75,7 +76,7 @@ unpack_packages() { # <directory> <name> <base url> <package and digest>...
 }
 
 unpack() { # <directory> <name>
-  local prefix="$1/$2" archive digest
+  local prefix="$1/$2" archive digest package
   case "$2" in
     almalinux) unpack_packages "$1" "$2" "$ALMALINUX" "${ALMALINUX_PACKAGES[@]}" ;;
     fedora) unpack_packages "$1" "$2" "$FEDORA" "${FEDORA_PACKAGES[@]}" ;;
@@ -92,6 +93,20 @@ unpack() { # <directory> <name>
         '*/include/x86_64-unknown-linux-gnu'
       rm "$prefix.tar.xz"
       stand_in_for_missing_files "$prefix"
+      ;;
+    apt-static)
+      # Links to the files of the packages, but for CMake's, which choose the shared libraries:
+      # copies that choose the static ones, those of Clang with the ones of LLVM they need.
+      cp -rs /usr/lib/llvm-20/. "$prefix"
+      rm -rf "$prefix/lib/cmake"
+      cp -rL /usr/lib/llvm-20/lib/cmake "$prefix/lib/"
+      sed -i -E 's/^(set\((LLVM_LINK_LLVM|CLANG_LINK_CLANG)_DYLIB) .*$/\1 OFF)/' \
+        "$prefix/lib/cmake/llvm/LLVMConfig.cmake" "$prefix/lib/cmake/clang/ClangConfig.cmake"
+      package='LLVMPasses;LLVMLTO;LLVMCoverage;LLVMExtensions;LLVMFrontendDriver'
+      package+=';LLVMFrontendHLSL;LLVMFrontendOffloading;LLVMFrontendOpenMP;LLVMOption'
+      package+=';LLVMWindowsDriver'
+      sed -i -E "/INTERFACE_LINK_LIBRARIES/s/([\";])LLVM\"/\1$package\"/" \
+        "$prefix/lib/cmake/clang/ClangTargets.cmake"
       ;;
     *) echo "llvm_builds: unknown build $2" >&2; return 2 ;;
   esac
