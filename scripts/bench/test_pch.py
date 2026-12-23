@@ -103,6 +103,16 @@ class StrictGroups(unittest.TestCase):
         self.assertEqual(pch.strict_groups(readings, name), [])
 
 
+class CommonGroup(unittest.TestCase):
+    def test_it_has_the_system_headers_that_half_of_the_sources_read(self):
+        readings = {"one.cpp": reading("one.cpp", STRING, VECTOR, "int one;"),
+                    "two.cpp": reading("two.cpp", STRING, "int two;"),
+                    "three.cpp": reading("three.cpp", MAP, "int three;")}
+        groups = pch.common_group(readings, name)
+        self.assertEqual([(group.sources, group.headers) for group in groups],
+                         [(["one.cpp", "three.cpp", "two.cpp"], [STRING[0]])])
+
+
 class Spelling(unittest.TestCase):
     def test_a_header_is_named_as_a_source_names_it(self):
         self.assertEqual(pch.spelled("/usr/include/c++/13/string", SEARCH), "string")

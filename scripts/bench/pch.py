@@ -194,3 +194,12 @@ def strict_groups(readings, name):
              for group in groups if len(group) > 1]
     return sorted((group for group in found if group.headers),
                   key=lambda group: (-len(group.sources), group.sources))
+
+
+def common_group(readings, name):
+    readers = collections.Counter(header for reading in readings.values()
+                                  for header in reading.sizes if name(header) is not None)
+    headers = {header for header, count in readers.items() if 2 * count >= len(readings)}
+    sources = sorted(readings)
+    points = entry_points(sources, readings, headers, name)
+    return [Group(sources, points)] if len(sources) > 1 and points else []
