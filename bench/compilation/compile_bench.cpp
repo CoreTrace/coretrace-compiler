@@ -7,7 +7,7 @@
 //   compile_bench load  --compdb FILE --mode MODE --tmp DIR --out FILE [--treatment T] [--jobs N]
 //                       [--consumer] [--consumer-passes N] [--debug FLAG] [--discard-value-names]
 //                       [--keep-ast] [--keep-heap] [--time-trace-dir DIR]
-//                       [--clang PATH]
+//                       [--clang PATH] [--keep-bitcode]
 //   compile_bench fixed --source FILE --kind KIND --iterations N --tmp DIR --out FILE
 //   compile_bench check --compdb FILE --tmp DIR --out FILE
 //
@@ -33,6 +33,7 @@
 // asks for the contrary. --keep-heap has glibc keep what a compilation frees for the next one,
 // instead of giving it back to the system: three of its settings at once, in one experiment that
 // tells whether this memory matters, not which setting does.
+// --keep-bitcode leaves the bitcode of `file` and `process` in --tmp, as <index of the source>.bc.
 //
 // fixed times one kind of step, --iterations times in one process, on one small source:
 //   driver           Clang's driver builds the compilation, in this process; nothing runs
@@ -655,6 +656,7 @@ namespace
     {
         bool ok = false;
         std::string error;
+        std::string diagnostics;
         double start = 0, end = 0;
         double compile = 0, serialize = 0, write = 0, read = 0, parse = 0, cleanup = 0;
         double treatment = 0;
@@ -678,6 +680,8 @@ namespace
                 object["dead_constant_uses"] = deadConstantUses;
             if (!error.empty())
                 object["error"] = error.substr(0, 600);
+            if (!diagnostics.empty())
+                object["diagnostics"] = diagnostics;
             return object;
         }
     };
@@ -765,6 +769,7 @@ namespace
                         result.error = compiled.diagnostics;
                         return;
                     }
+                    result.diagnostics = std::move(compiled.diagnostics);
                     if (mode != "bitcode")
                     {
                         if (!readFile(output, bytes))
@@ -773,7 +778,8 @@ namespace
                             return;
                         }
                         lap(result.read);
-                        llvm::sys::fs::remove(output);
+                        if (!options.has("keep-bitcode"))
+                            llvm::sys::fs::remove(output);
                         lap(result.cleanup);
                     }
                     else
@@ -1134,7 +1140,8 @@ int main(int argc, char** argv)
     const std::string command = argc > 1 ? argv[1] : "";
     if (command == "load")
         return loadCommand(
-            Options(argc, argv, {"consumer", "discard-value-names", "keep-ast", "keep-heap"}));
+            Options(argc, argv,
+                    {"consumer", "discard-value-names", "keep-ast", "keep-heap", "keep-bitcode"}));
     if (command == "fixed")
         return fixedCommand(Options(argc, argv, {}));
     if (command == "check")
