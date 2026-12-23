@@ -3,10 +3,12 @@
 """What the precompiled headers of pch.py change, for the campaign b7a.
 
   pch_check.py check --corpus FILE --pch DIR --bench PATH --llvm-bin DIR --out DIR [--jobs N]
+  pch_check.py analyses --analyzer PATH --out DIR
   pch_check.py traps --clang PATH --out DIR
 
 check compiles every source alone, then with each kind of precompiled header, and compares the
 modules, as ir_compare.py does, and Clang's diagnostics, all the warnings asked for (-Weverything).
+analyses runs coretrace-stack-analyzer on the bitcode check kept, and compares its reports.
 traps compiles small programs, alone and with a precompiled header, to see which changes Clang
 refuses, and which it lets through without a word.
 Each writes a JSON file of its name in DIR, and prints a table.
@@ -37,6 +39,18 @@ def verdict(alone, after):
     if after[0] is None:
         return "refused"
     return "same code" if alone[0] == after[0] else "other code, silently"
+
+
+def report_changes(alone, after):
+    """The alerts of the analyzer that only one of two reports has."""
+    def alerts(report):
+        return collections.Counter(
+            json.dumps({key: value for key, value in alert.items() if key != "id"},
+                       sort_keys=True) for alert in report["diagnostics"])
+
+    one, other = alerts(alone), alerts(after)
+    return ([json.loads(alert) for alert in (one - other).elements()],
+            [json.loads(alert) for alert in (other - one).elements()])
 
 
 # ---- check ----------------------------------------------------------------------------------
@@ -134,6 +148,44 @@ def check_command(options):
     lines += ["- %s: gone %s; new %s" % (way, facts["lost"] or "none", facts["new"] or "none")
               for way, facts in found["ways"].items()]
     write_table(options.out, "check", lines)
+
+
+# ---- analyses -------------------------------------------------------------------------------
+
+def compare_analyses(analyzer, directory, ways):
+    """The reports of the analyzer on the bitcode of each way, against the sources alone."""
+    found, reports = {}, {}
+    for way in ["alone"] + ways:
+        inputs = sorted((path.name for path in Path(directory, way).glob("*.bc")),
+                        key=lambda name: int(name.split(".")[0]))
+        ran = subprocess.run([analyzer, *inputs, "--format=json"], cwd=Path(directory, way),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        Path(directory, way, "analysis.json").write_text(ran.stdout)
+        try:
+            reports[way] = json.loads(ran.stdout)
+        except json.JSONDecodeError:
+            raise SystemExit("the analyzer gives no report on %s, exit code %d:\n%s" % (
+                way, ran.returncode, ran.stderr[-2000:]))
+        found[way] = {"alerts": len(reports[way]["diagnostics"]), "exit": ran.returncode}
+        if way != "alone":
+            gone, new = report_changes(reports["alone"], reports[way])
+            found[way].update(same_report=reports[way] == reports["alone"], gone=gone, new=new)
+    return found
+
+
+def analyses_command(options):
+    ways = [way for way in WAYS if os.path.isdir(os.path.join(options.out, way))]
+    found = compare_analyses(os.path.abspath(options.analyzer), options.out, ways)
+    Path(options.out, "analyses.json").write_text(json.dumps(found, indent=1))
+    lines = ["The analyzer's reports on the same bitcode, %d alerts on the sources alone:" %
+             found["alone"]["alerts"], "",
+             "| precompiled headers | alerts | same report | alerts gone | new alerts |",
+             "|" + "---|" * 5]
+    lines += ["| %s | %d | %s | %d | %d |" % (way, facts["alerts"],
+                                              "yes" if facts["same_report"] else "no",
+                                              len(facts["gone"]), len(facts["new"]))
+              for way, facts in found.items() if way != "alone"]
+    write_table(options.out, "analyses", lines)
 
 
 # ---- traps ----------------------------------------------------------------------------------
@@ -275,6 +327,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     for name, needed in (("check", ["--corpus", "--pch", "--bench", "--llvm-bin"]),
+                         ("analyses", ["--analyzer"]),
                          ("traps", ["--clang"])):
         command = commands.add_parser(name)
         for option in needed + ["--out"]:
@@ -282,7 +335,7 @@ def main():
         command.add_argument("--jobs", type=int, default=os.cpu_count())
     options = parser.parse_args()
     os.makedirs(options.out, exist_ok=True)
-    {"check": check_command, "traps": traps_command}[options.command](options)
+    {"check": check_command, "analyses": analyses_command, "traps": traps_command}[options.command](options)
 
 
 if __name__ == "__main__":
