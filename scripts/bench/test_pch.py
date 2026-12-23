@@ -79,6 +79,14 @@ class TruePrefixes(unittest.TestCase):
         self.assertEqual([group.headers for group in pch.prefix_groups(readings, name)],
                          [[small[0], large[0]]])
 
+    def test_a_prefix_ends_before_a_header_of_the_project(self):
+        # Its warnings would come once, with the precompiled header, and no longer from each source.
+        shared = ("shared.hpp", ["struct Shared;"])
+        readings = {source: reading(source, STRING, shared, source)
+                    for source in ("one.cpp", "two.cpp")}
+        self.assertEqual([group.headers for group in pch.prefix_groups(readings, name)],
+                         [[STRING[0]]])
+
     def test_a_prefix_ends_before_the_text_of_the_source(self):
         one = reading("one.cpp", STRING, "int a;", VECTOR)
         two = reading("two.cpp", STRING, "int a;", VECTOR)

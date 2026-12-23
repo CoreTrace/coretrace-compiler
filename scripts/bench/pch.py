@@ -10,7 +10,8 @@ they change in the text the parser reads:
 
   prefix  a true prefix: all that several sources read first, the headers they include in turn
           included, is the same text in the same order. The precompiled header changes nothing in
-          what the parser reads
+          what the parser reads. It ends before the first header of the project, whose warnings
+          would come once, with the precompiled header, and no longer from each source
   strict  the system headers that all the sources of a group read anyway: the same text, in
           another order. C++ gives no guarantee about the order, save for the standard library's
           headers: what comes out has to be compared
@@ -150,12 +151,13 @@ def internal(name):
 # ---- Groups ---------------------------------------------------------------------------------
 
 def prefix_groups(readings, name, smallest=1):
+    """name gives how a system header is named, and None for one of the project."""
     stops = {}
     for source, reading in readings.items():
         # Where several headers end without text between them, there is one place, not several.
         for headers, size, digest in {stop[2]: stop for stop in reading.stops}.values():
-            system = [name(header) for header in headers if header in reading.system]
-            if size >= smallest and all(short and not internal(short) for short in system):
+            names = [name(header) for header in headers]
+            if size >= smallest and all(short and not internal(short) for short in names):
                 stops.setdefault(digest, Group([], headers)).sources.append(source)
     size_of = {digest: size for reading in readings.values() for _, size, digest in reading.stops}
     chosen = {}
@@ -323,9 +325,7 @@ def plan_command(options):
         for index, (group, name) in enumerate(groups[kind]):
             header = os.path.join(os.path.abspath(options.out), "%s-%d.hpp" % (kind, index))
             with open(header, "w") as out:
-                for path in group.headers:
-                    short = name(path)
-                    out.write('#include %s\n' % ("<%s>" % short if short else '"%s"' % path))
+                out.writelines("#include <%s>\n" % name(path) for path in group.headers)
             checks = dict(zip(group.sources, pool.map(
                 check_source, [options.clang] * len(group.sources),
                 [units[source] for source in group.sources], [header] * len(group.sources))))
