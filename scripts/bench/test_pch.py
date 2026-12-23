@@ -86,6 +86,23 @@ class TruePrefixes(unittest.TestCase):
         self.assertEqual([group.headers for group in groups], [[STRING[0]]])
 
 
+class StrictGroups(unittest.TestCase):
+    def test_a_group_has_the_system_headers_that_all_its_sources_read(self):
+        shared = ("shared.hpp", ["struct Shared;"])
+        readings = {"one.cpp": reading("one.cpp", shared, STRING, VECTOR, "int one;"),
+                    "two.cpp": reading("two.cpp", MAP, VECTOR, shared, STRING, "int two;")}
+        groups = pch.strict_groups(readings, name)
+        self.assertEqual([group.sources for group in groups], [["one.cpp", "two.cpp"]])
+        # Neither map, which one source does not read, nor the project's header, nor the
+        # library's internal header, which its own headers bring.
+        self.assertEqual(sorted(groups[0].headers), [STRING[0], VECTOR[0]])
+
+    def test_sources_that_share_nothing_stay_alone(self):
+        readings = {"one.cpp": reading("one.cpp", STRING, "int one;"),
+                    "two.cpp": reading("two.cpp", MAP, "int two;")}
+        self.assertEqual(pch.strict_groups(readings, name), [])
+
+
 class Spelling(unittest.TestCase):
     def test_a_header_is_named_as_a_source_names_it(self):
         self.assertEqual(pch.spelled("/usr/include/c++/13/string", SEARCH), "string")

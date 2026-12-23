@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Precompiled headers that the sources of a corpus can share, for the campaign b7a: groups of
-sources whose text, from clang -E, begins the same. Clang reads a precompiled header before the
-source, so what it holds comes first, whatever the source includes first.
+"""Precompiled headers that the sources of a corpus can share, for the campaign b7a.
+
+Clang reads a precompiled header before the source, so what it holds comes first, whatever the
+source includes first. Groups of sources, from the text clang -E gives of each: those whose text
+begins the same (true prefixes), and those that all read the same system headers, in any order.
 """
 
 import collections
@@ -145,4 +147,50 @@ def prefix_groups(readings, name, smallest=1):
     groups = [Group(sorted(source for source in chosen if chosen[source] == digest),
                     stops[digest].headers) for digest in sorted(set(chosen.values()))]
     return sorted((group for group in groups if len(group.sources) > 1),
+                  key=lambda group: (-len(group.sources), group.sources))
+
+
+def entry_points(sources, readings, headers, name):
+    """Of these headers, those a source reaches from outside of them, in the order the sources
+    read them: they bring the others."""
+    found = {header for source in sources
+             for header, includer in readings[source].includer.items()
+             if header in headers and includer not in headers and not internal(name(header))}
+    ranks = {header: [] for header in found}
+    for source in sources:
+        for rank, header in enumerate(readings[source].includer):
+            if header in found:
+                ranks[header].append(rank)
+    return sorted(found, key=lambda header: (sorted(ranks[header])[len(ranks[header]) // 2],
+                                             header))
+
+
+def strict_groups(readings, name):
+    texts = {source: {header: size for header, size in reading.sizes.items()
+                      if name(header) is not None} for source, reading in readings.items()}
+    known = {}
+
+    def shared(sources):
+        return set.intersection(*(set(texts[source]) for source in sources))
+
+    def saved(sources):
+        """The text not read again, less the one reading that makes the header."""
+        if sources not in known:
+            headers = shared(sources)
+            read = sum(texts[source][header] for source in sources for header in headers)
+            known[sources] = read * (1 - 1 / len(sources))
+        return known[sources]
+
+    groups = [(source,) for source in sorted(readings)]
+    while len(groups) > 1:
+        gain, one, other = max(
+            (saved(tuple(sorted(a + b))) - saved(a) - saved(b), a, b)
+            for i, a in enumerate(groups) for b in groups[:i])
+        if gain <= 0:
+            break
+        groups = [group for group in groups if group not in (one, other)]
+        groups.append(tuple(sorted(one + other)))
+    found = [Group(list(group), entry_points(group, readings, shared(group), name))
+             for group in groups if len(group) > 1]
+    return sorted((group for group in found if group.headers),
                   key=lambda group: (-len(group.sources), group.sources))
