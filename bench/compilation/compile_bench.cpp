@@ -6,7 +6,7 @@
 //
 //   compile_bench load  --compdb FILE --mode MODE --tmp DIR --out FILE [--treatment T] [--jobs N]
 //                       [--consumer] [--consumer-passes N] [--debug FLAG] [--discard-value-names]
-//                       [--keep-ast] [--keep-heap] [--time-trace-dir DIR]
+//                       [--keep-ast] [--keep-heap] [--time-trace-dir DIR] [--pch PLAN]
 //                       [--clang PATH] [--keep-bitcode]
 //   compile_bench fixed --source FILE --kind KIND --iterations N --tmp DIR --out FILE
 //   compile_bench check --compdb FILE --tmp DIR --out FILE
@@ -33,7 +33,9 @@
 // asks for the contrary. --keep-heap has glibc keep what a compilation frees for the next one,
 // instead of giving it back to the system: three of its settings at once, in one experiment that
 // tells whether this memory matters, not which setting does.
-// --keep-bitcode leaves the bitcode of `file` and `process` in --tmp, as <index of the source>.bc.
+// --pch has compilerlib make the precompiled headers of PLAN (scripts/bench/pch.py), then give
+// each source its own; the threads make them first, and the load time counts them. --keep-bitcode
+// leaves the bitcode of `file` and `process` in --tmp, as <index of the source>.bc.
 //
 // fixed times one kind of step, --iterations times in one process, on one small source:
 //   driver           Clang's driver builds the compilation, in this process; nothing runs
@@ -284,7 +286,7 @@ namespace
         std::vector<std::string> arguments;
     };
 
-    std::vector<Unit> readCompdb(const std::string& path)
+    llvm::json::Value readJson(const std::string& path)
     {
         auto buffer = llvm::MemoryBuffer::getFile(path);
         if (!buffer)
@@ -292,8 +294,13 @@ namespace
         llvm::Expected<llvm::json::Value> parsed = llvm::json::parse((*buffer)->getBuffer());
         if (!parsed)
             fail("cannot parse " + path + ": " + llvm::toString(parsed.takeError()));
+        return std::move(*parsed);
+    }
+
+    std::vector<Unit> unitsOf(const llvm::json::Array& entries)
+    {
         std::vector<Unit> units;
-        for (const llvm::json::Value& value : *parsed->getAsArray())
+        for (const llvm::json::Value& value : entries)
         {
             const llvm::json::Object& entry = *value.getAsObject();
             Unit unit{entry.getString("directory")->str(), entry.getString("file")->str(), {}};
@@ -304,6 +311,27 @@ namespace
         return units;
     }
 
+    std::vector<Unit> readCompdb(const std::string& path)
+    {
+        return unitsOf(*readJson(path).getAsArray());
+    }
+
+    // The headers to precompile, and the index of the one each source gets.
+    struct PchPlan
+    {
+        std::vector<Unit> headers;
+        std::map<std::string, size_t> headerOf;
+    };
+
+    PchPlan readPlan(const std::string& path)
+    {
+        const llvm::json::Value root = readJson(path);
+        PchPlan plan{unitsOf(*root.getAsObject()->getArray("headers")), {}};
+        for (const auto& [source, header] : *root.getAsObject()->getObject("sources"))
+            plan.headerOf[source.str()] = static_cast<size_t>(*header.getAsInteger());
+        return plan;
+    }
+
     struct ArgumentChoices
     {
         // Replaces the debug options of the command when not empty.
@@ -311,6 +339,11 @@ namespace
         bool keepValueNames = true;
         std::string timeTrace;
         bool keepAst = false;
+        // The precompiled header a source reads first, when not empty.
+        std::string pch;
+        // The unit is a header to precompile: the options of the sources that read it, which
+        // Clang compares with theirs, but not those that choose their output.
+        bool header = false;
     };
 
     // The arguments coretrace-stack-analyzer gives compilerlib for a bitcode compilation
@@ -324,13 +357,14 @@ namespace
         for (const std::string& argument : unit.arguments)
         {
             const bool debug = argument.rfind("-g", 0) == 0;
-            if (debug && !choices.debug.empty())
+            if ((debug && !choices.debug.empty()) || (choices.header && argument == "-c"))
                 continue;
             hasDebug |= debug;
             hasCompileOnly |= argument == "-c";
             args.push_back(argument);
         }
-        args.push_back("-emit-llvm");
+        if (!choices.header)
+            args.push_back("-emit-llvm");
         if (!choices.debug.empty())
             args.push_back(choices.debug);
         else if (!hasDebug)
@@ -341,8 +375,10 @@ namespace
             args.push_back("-ftime-trace=" + choices.timeTrace);
         if (choices.keepAst)
             args.insert(args.end(), {"-Xclang", "-no-clear-ast-before-backend"});
+        if (!choices.pch.empty())
+            args.insert(args.end(), {"-include-pch", choices.pch});
         args.push_back(unit.file);
-        if (!hasCompileOnly)
+        if (!hasCompileOnly && !choices.header)
             args.push_back("-c");
         args.push_back("-o");
         args.push_back(output);
@@ -652,6 +688,17 @@ namespace
         std::unique_ptr<llvm::Module> module;
     };
 
+    // A precompiled header made for the sources, when one of them reads it.
+    struct HeaderResult
+    {
+        bool used = false;
+        bool ok = false;
+        std::string output;
+        std::string diagnostics;
+        double compile = 0;
+        uint64_t bytes = 0;
+    };
+
     struct UnitResult
     {
         bool ok = false;
@@ -727,10 +774,39 @@ namespace
         if (mode == "process")
             initializeTargets();
 
+        PchPlan plan;
+        if (const std::string path = options.get("pch"); !path.empty())
+            plan = readPlan(path);
+        std::vector<HeaderResult> headers(plan.headers.size());
+        for (const Unit& unit : units)
+            if (auto header = plan.headerOf.find(unit.file); header != plan.headerOf.end())
+                headers.at(header->second).used = true;
+
         std::vector<Loaded> loaded(units.size());
         std::vector<UnitResult> results(units.size());
         const auto loadStart = Clock::now();
         const CpuTimes cpuStart = processCpu();
+
+        forEachIndex(
+            headers.size(), jobs,
+            [&](size_t i)
+            {
+                HeaderResult& header = headers[i];
+                if (!header.used)
+                    return;
+                ArgumentChoices choices{options.get("debug"), !options.has("discard-value-names")};
+                choices.header = true;
+                header.output = tmp + "/header-" + std::to_string(i) + ".pch";
+                const auto start = Clock::now();
+                const compilerlib::CompileResult compiled =
+                    compilerlib::compile(compileArguments(plan.headers[i], choices, header.output));
+                header.compile = secondsBetween(start, Clock::now());
+                header.ok = compiled.success;
+                header.diagnostics = compiled.diagnostics;
+                if (header.ok)
+                    llvm::sys::fs::file_size(header.output, header.bytes);
+            });
+        const double headersWall = secondsBetween(loadStart, Clock::now());
 
         forEachIndex(
             units.size(), jobs,
@@ -742,6 +818,8 @@ namespace
                                         traces.empty() ? std::string()
                                                        : traces + "/" + std::to_string(i) + ".json",
                                         options.has("keep-ast")};
+                if (auto header = plan.headerOf.find(units[i].file); header != plan.headerOf.end())
+                    choices.pch = headers[header->second].output;
                 const std::string output = tmp + "/" + std::to_string(i) + ".bc";
                 const std::vector<std::string> args = compileArguments(units[i], choices, output);
                 target.context = std::make_unique<llvm::LLVMContext>();
@@ -873,6 +951,19 @@ namespace
             {"load_cpu_system", cpuEnd.system - cpuStart.system},
             {"load_minor_faults", cpuEnd.minorFaults - cpuStart.minorFaults},
         };
+        if (!headers.empty())
+        {
+            llvm::json::Array made;
+            for (size_t i = 0; i < headers.size(); ++i)
+                if (const HeaderResult& header = headers[i]; header.used)
+                    made.push_back(llvm::json::Object{{"file", plan.headers[i].file},
+                                                      {"ok", header.ok},
+                                                      {"compile", header.compile},
+                                                      {"bytes", static_cast<int64_t>(header.bytes)},
+                                                      {"diagnostics", header.diagnostics}});
+            root["headers_wall"] = headersWall;
+            root["headers"] = std::move(made);
+        }
         if (mode == "process")
         {
             rusage children{};
