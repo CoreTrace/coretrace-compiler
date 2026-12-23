@@ -12,8 +12,8 @@
 #   b7a-check, b7a       precompiled headers that the sources share: what they change in the text,
 #                        the code, the debug information and the diagnostics, for every source and
 #                        without timing it; then what they save
-#   b7b-clang            the clang of LLVM 20.1.8 as apt.llvm.org, AlmaLinux, Fedora and the LLVM
-#                        project build it
+#   b7b-clang, b7b-lib   builds of LLVM 20.1.8 by apt.llvm.org, AlmaLinux, Fedora and the LLVM
+#                        project: their clang, and compilerlib linked with each
 # Every result, the corpora and the machine's description are kept as the job's artifact.
 name: Benchmarks
 
@@ -26,7 +26,7 @@ on:
         options: [instrumentation, compilation]
         default: instrumentation
       campaigns:
-        description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang'
+        description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang, b7b-lib'
         default: '["b0", "b1", "b2", "b3", "b4", "b5"]'
       repetitions:
         description: "compilation: repetitions of each measure, 0 for each campaign's own"
@@ -127,6 +127,7 @@ jobs:
         packages=(llvm-20 llvm-20-dev clang-20 libclang-20-dev)
         if [[ "$CAMPAIGN" == b7b* ]]; then
           sudo apt-get install -y libarchive-tools patchelf xz-utils
+          packages+=(lld-20 libpolly-20-dev)
         fi
         [[ "$CAMPAIGN" == b7a-check ]] && packages+=(clang-tools-20)
         sudo bash scripts/ci/install-llvm-apt.sh 20 "${packages[@]}"
@@ -269,12 +270,48 @@ jobs:
         mkdir -p /work/llvm
         ln -s /usr/lib/llvm-20 /work/llvm/apt
         builds="almalinux fedora llvm.org"
+        [[ "$CAMPAIGN" == b7b-lib ]] && builds="apt-static $builds"
         # shellcheck disable=SC2086
         scripts/bench/llvm_builds.sh unpack /work/llvm $builds
         for build in apt $builds; do
           scripts/bench/llvm_builds.sh describe "$build" "/work/llvm/$build"
         done | tee /work/out/llvm-builds.txt
         df -h /work | tail -1
+
+    # All with the resource directory of apt.llvm.org's build, so that every source reads the same
+    # headers. The libraries of the LLVM project are linked with ThinLTO, by its own clang and
+    # lld, and need its libc++.
+    - name: Build the measuring program with each build of LLVM
+      if: matrix.campaign == 'b7b-lib'
+      run: |
+        mv /work/build/v0.14.0 /work/build/apt
+        for build in apt-static almalinux fedora llvm.org; do
+          start=$(date +%s)
+          packages=$(echo "/work/llvm/$build"/lib*/cmake)
+          compiler=(-DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20)
+          case "$build" in
+            apt-static) options=(-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld) ;;
+            llvm.org)
+              compiler=(-DCMAKE_C_COMPILER=/work/llvm/llvm.org/bin/clang
+                        -DCMAKE_CXX_COMPILER=/work/llvm/llvm.org/bin/clang++)
+              options=(-DCMAKE_CXX_FLAGS=-stdlib=libc++
+                "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -static-libstdc++ -Wl,--thinlto-jobs=all")
+              ;;
+            *) options=(-DCMAKE_EXE_LINKER_FLAGS=-Wl,--disable-new-dtags) ;;
+          esac
+          cmake -S bench/compilation -B "/work/build/$build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release "${compiler[@]}" "${options[@]}" \
+            -DLLVM_DIR="$packages/llvm" -DClang_DIR="$packages/clang" \
+            -DCLANG_RESOURCE_DIR=/usr/lib/llvm-20/lib/clang/20 \
+            -DCORETRACE_COMPILER_DIR=/work/src/v0.14.0 > "/work/out/configure-$build.log"
+          cmake --build "/work/build/$build" --target compile_bench \
+            > "/work/out/build-$build.log"
+          echo "linked with $build in $(($(date +%s) - start)) s:" \
+            "$(stat -c %s "/work/build/$build/compile_bench") bytes," \
+            "$(ldd "/work/build/$build/compile_bench" | grep -cE 'libLLVM|libclang') shared" \
+            "libraries of LLVM" | tee -a /work/out/llvm-builds.txt
+        done
+        echo apt apt-static almalinux fedora llvm.org > /work/builds.txt
 
     # The configurations rotate from one repetition to the next. Past the deadline, no run
     # starts. The step fails when the results are not whole; the next ones keep them all the same.
