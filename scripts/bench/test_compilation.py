@@ -221,6 +221,16 @@ class Campaign(unittest.TestCase):
         self.assertEqual(rows[0]["largest process (MiB)"], "100 [100-100]")
         self.assertEqual(rows[1]["load (s)"], "+0.0 % [+0.0 to +0.0] 0/1")
 
+    def test_b7b_measures_compilerlib_linked_with_each_build(self):
+        ran = self.run_b7("b7b-lib", *(argument for name in ("apt", "fedora") for argument in
+                                       ("--bench", "%s=%s" % (name, self.directory / "bench"))))
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        self.assertEqual(self.commands_of("b7b-lib"), {
+            "compilerlib on %s, %s" % (name, threads): {"mode": "file", "jobs": jobs}
+            for name in ("apt", "fedora") for jobs, threads in (("1", "1 thread"),
+                                                                ("2", "2 threads"))})
+        self.assertEqual(len(self.reported_rows("compilerlib on fedora, 1 thread")), 2)
+
     def test_a_campaign_cut_short_by_its_deadline_fails(self):
         ran = self.run_b6("--reps", "1", "--deadline-min", "0")
         self.assertEqual(ran.returncode, 1, ran.stdout)
