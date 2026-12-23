@@ -5,12 +5,17 @@
   pch_check.py check --corpus FILE --pch DIR --bench PATH --llvm-bin DIR --out DIR [--jobs N]
   pch_check.py analyses --analyzer PATH --out DIR
   pch_check.py traps --clang PATH --out DIR
+  pch_check.py costs --corpus FILE --pch DIR --bench PATH --clang PATH --out DIR
 
 check compiles every source alone, then with each kind of precompiled header, and compares the
 modules, as ir_compare.py does, and Clang's diagnostics, all the warnings asked for (-Weverything).
 analyses runs coretrace-stack-analyzer on the bitcode check kept, and compares its reports.
 traps compiles small programs, alone and with a precompiled header, to see which changes Clang
 refuses, and which it lets through without a word.
+costs times an empty source, alone and with the largest precompiled headers: loading one costs
+that much for each source, the check of the files it was made from included. It also times what a
+plan needs to know of the sources, on one thread: the text they read (clang -E), or only the files
+they read (clang-scan-deps, when it is beside clang).
 Each writes a JSON file of its name in DIR, and prints a table.
 """
 
@@ -19,8 +24,10 @@ import collections
 import json
 import os
 import shutil
+import statistics
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from ir_compare import compare_sources, load, write_table
@@ -322,20 +329,94 @@ def traps_command(options):
         sys.exit("a precompiled header changes a program when nothing differs")
 
 
+# ---- costs ----------------------------------------------------------------------------------
+
+def reading_seconds(clang, units, directory):
+    """The time to read the text of every source, then only the files each one reads."""
+    def seconds(commands):
+        started = time.monotonic()
+        for command, where in commands:
+            subprocess.run(command, cwd=where, check=True, stdout=subprocess.DEVNULL)
+        return time.monotonic() - started
+
+    commands = [[clang, *(argument for argument in unit["arguments"] if argument != "-c"),
+                 unit["file"]] for unit in units]
+    found = {"the text of every source": seconds(
+        [(command + ["-E"], unit["directory"]) for command, unit in zip(commands, units)])}
+    scanner = os.path.join(os.path.dirname(os.path.realpath(clang)), "clang-scan-deps")
+    if os.path.exists(scanner):
+        database = os.path.join(directory, "compile_commands.json")
+        Path(database).write_text(json.dumps([dict(unit, arguments=command) for command, unit in
+                                              zip(commands, units)]))
+        found["the files every source reads"] = seconds(
+            [([scanner, "-compilation-database", database, "-j", "1"], directory)])
+    return found
+
+
+def costs_command(options):
+    """The time of an empty source, alone and with the first precompiled header of each kind."""
+    sources = json.loads(Path(options.corpus).read_text())
+    first = sources[1]
+    root = os.path.join(os.path.abspath(options.out), "costs")
+    shutil.rmtree(root, ignore_errors=True)
+    os.makedirs(root)
+    units = []
+    for index in range(20):
+        path = os.path.join(root, "empty%d.cpp" % index)
+        Path(path).write_text("int empty%d;\n" % index)
+        units.append(dict(first, file=path))
+    found = {}
+    for way, more in (("alone", []), ("strict", []), ("strict", CONTENT + NO_TIME),
+                      ("strict", ["-Xclang", "-fno-validate-pch"]),
+                      ("strict-instantiated", []), ("common", []),
+                      ("common-instantiated", [])):
+        corpus, plan = os.path.join(root, "corpus.json"), None
+        Path(corpus).write_text(json.dumps(with_arguments(units, more)))
+        if way != "alone":
+            made = plan_with_arguments(os.path.join(options.pch, way + ".json"), more)
+            plan = os.path.join(root, "plan.json")
+            Path(plan).write_text(json.dumps({"headers": made["headers"][:1],
+                                              "sources": {unit["file"]: 0 for unit in units}}))
+        runs = [load(options.bench, corpus, os.path.join(root, "run"), 1, more=with_plan(plan))
+                for _ in range(3)]
+        if any(run["failures"] for run in runs):
+            raise SystemExit("an empty source does not compile with " + way)
+        found[" ".join([way] + more)] = {
+            "milliseconds": statistics.median(1000 * unit["compile"] for run in runs
+                                              for unit in run["units"][1:]),
+            "header_seconds": statistics.median(run["headers"][0]["compile"] for run in runs)
+            if plan else None,
+            "header_bytes": runs[0]["headers"][0]["bytes"] if plan else None}
+    reading = reading_seconds(os.path.abspath(options.clang), sources, root)
+    shutil.rmtree(root)
+    Path(options.out, "costs.json").write_text(json.dumps({"empty_source": found,
+                                                           "reading": reading}, indent=1))
+    lines = ["| an empty source, one thread | ms | making the precompiled header (s) | its size "
+             "(MiB) |", "|---|---|---|---|"]
+    lines += ["| %s | %.1f | %s | %s |" % (
+        way, facts["milliseconds"],
+        "%.2f" % facts["header_seconds"] if facts["header_seconds"] else "-",
+        "%.0f" % (facts["header_bytes"] / 2 ** 20) if facts["header_bytes"] else "-")
+              for way, facts in found.items()]
+    lines += [""] + ["To plan, one thread reads %s in %.1f s." % item for item in reading.items()]
+    write_table(options.out, "costs", lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     for name, needed in (("check", ["--corpus", "--pch", "--bench", "--llvm-bin"]),
-                         ("analyses", ["--analyzer"]),
-                         ("traps", ["--clang"])):
+                         ("analyses", ["--analyzer"]), ("traps", ["--clang"]),
+                         ("costs", ["--corpus", "--pch", "--bench", "--clang"])):
         command = commands.add_parser(name)
         for option in needed + ["--out"]:
             command.add_argument(option, required=True)
         command.add_argument("--jobs", type=int, default=os.cpu_count())
     options = parser.parse_args()
     os.makedirs(options.out, exist_ok=True)
-    {"check": check_command, "analyses": analyses_command, "traps": traps_command}[options.command](options)
+    {"check": check_command, "analyses": analyses_command, "traps": traps_command,
+     "costs": costs_command}[options.command](options)
 
 
 if __name__ == "__main__":
