@@ -6,6 +6,8 @@
 # compilerlib links with each, on the Ubuntu 24.04 that has that one:
 #   almalinux   the packages of AlmaLinux 9.7: ThinLTO
 #   fedora      the packages of Fedora 43: a profile (PGO) and ThinLTO
+#   llvm.org    the archive of the LLVM project: a profile, ThinLTO and BOLT. Its libraries hold
+#               LLVM bitcode instead of machine code, and need its libc++
 #
 #   llvm_builds.sh unpack <directory> <name>...   gives <directory>/<name>/{bin,include,lib...}
 #
@@ -28,6 +30,9 @@ FEDORA_PACKAGES=(
   "l/llvm20-libs-20.1.8-2.fc43.x86_64.rpm 1751ae3f9dcbbfe2238ba934111085a9f05f11b94ae11ca1ee37b91638439f43"
   "l/llvm20-devel-20.1.8-2.fc43.x86_64.rpm 1df555702ab2a9493b5b733488dd561cc3b3ae23ba1292f800eed0547b766e60"
 )
+LLVM_ORG=https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8
+LLVM_ORG_ARCHIVE="LLVM-20.1.8-Linux-X64.tar.xz 1ead36b3dfcb774b57be530df42bec70ab2d239fbce9889447c7a29a4ddc1ae6"
+
 fetch() { # <url> <digest> <file>
   curl -fsSL --retry 5 --retry-all-errors -o "$3" "$1"
   echo "$2  $3" | sha256sum -c --quiet -
@@ -37,7 +42,7 @@ fetch() { # <url> <digest> <file>
 # missing. Some are in packages left out here: an empty file stands for each; nothing reads it.
 stand_in_for_missing_files() { # <prefix>
   local config prefix path
-  for config in "$1"/lib*/cmake/{llvm,clang}/*-relwithdebinfo.cmake; do
+  for config in "$1"/lib*/cmake/{llvm,clang}/*-{release,relwithdebinfo}.cmake; do
     [[ -e "$config" ]] || continue
     # The prefix as CMake finds it, from the file itself: those of AlmaLinux are links.
     prefix=$(readlink -f "$(dirname "$(readlink -f "$config")")/../../..")
@@ -70,9 +75,24 @@ unpack_packages() { # <directory> <name> <base url> <package and digest>...
 }
 
 unpack() { # <directory> <name>
+  local prefix="$1/$2" archive digest
   case "$2" in
     almalinux) unpack_packages "$1" "$2" "$ALMALINUX" "${ALMALINUX_PACKAGES[@]}" ;;
     fedora) unpack_packages "$1" "$2" "$FEDORA" "${FEDORA_PACKAGES[@]}" ;;
+    llvm.org)
+      read -r archive digest <<< "$LLVM_ORG_ARCHIVE"
+      mkdir -p "$prefix"
+      fetch "$LLVM_ORG/$archive" "$digest" "$prefix.tar.xz"
+      # Of its 11 GiB, what compiling and linking need.
+      xz -dc -T0 "$prefix.tar.xz" | tar -x -C "$prefix" --strip-components=1 --wildcards \
+        '*/bin/clang' '*/bin/clang++' '*/bin/clang-20' '*/bin/lld' '*/bin/ld.lld' \
+        '*/lib/libLLVM*.a' '*/lib/libclang*.a' '*/lib/cmake/llvm' '*/lib/cmake/clang' \
+        '*/lib/clang' '*/lib/x86_64-unknown-linux-gnu' '*/include/llvm' '*/include/llvm-c' \
+        '*/include/clang' '*/include/clang-c' '*/include/c++' \
+        '*/include/x86_64-unknown-linux-gnu'
+      rm "$prefix.tar.xz"
+      stand_in_for_missing_files "$prefix"
+      ;;
     *) echo "llvm_builds: unknown build $2" >&2; return 2 ;;
   esac
 }
