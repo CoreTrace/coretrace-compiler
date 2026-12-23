@@ -515,6 +515,100 @@ namespace
         }
     }
 
+    // ---- Clang's driver and processes -------------------------------------------------------
+
+    void initializeTargets()
+    {
+        llvm::InitializeAllTargetInfos();
+        llvm::InitializeAllTargets();
+        llvm::InitializeAllTargetMCs();
+        llvm::InitializeAllAsmParsers();
+        llvm::InitializeAllAsmPrinters();
+    }
+
+    std::vector<const char*> pointersTo(const std::vector<std::string>& strings)
+    {
+        std::vector<const char*> pointers;
+        for (const std::string& value : strings)
+            pointers.push_back(value.c_str());
+        return pointers;
+    }
+
+    struct QuietDiagnostics
+    {
+        clang::IgnoringDiagConsumer consumer;
+        clang::DiagnosticsEngine engine{llvm::makeIntrusiveRefCnt<clang::DiagnosticIDs>(),
+                                        llvm::makeIntrusiveRefCnt<clang::DiagnosticOptions>(),
+                                        &consumer, /*ShouldOwnClient=*/false};
+    };
+
+    // Clang's driver, as compilerlib creates it, building the compilation of driverArgs; with
+    // cc1Args, the arguments of its -cc1 job are copied there.
+    bool buildCompilation(const std::vector<std::string>& driverArgs,
+                          std::vector<std::string>* cc1Args)
+    {
+        QuietDiagnostics diagnostics;
+        clang::driver::Driver driver(driverArgs.front(), LLVM_DEFAULT_TARGET_TRIPLE,
+                                     diagnostics.engine, "cc", llvm::vfs::getRealFileSystem());
+        driver.setCheckInputsExist(false);
+        const std::vector<const char*> argv = pointersTo(driverArgs);
+        std::unique_ptr<clang::driver::Compilation> compilation(driver.BuildCompilation(argv));
+        if (!compilation || diagnostics.engine.hasErrorOccurred())
+            return false;
+        if (!cc1Args)
+            return true;
+        for (const clang::driver::Command& job : compilation->getJobs())
+        {
+            const llvm::opt::ArgStringList& arguments = job.getArguments();
+            if (!arguments.empty() && llvm::StringRef(arguments.front()) == "-cc1")
+            {
+                cc1Args->assign(arguments.begin(), arguments.end());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The command line compilerlib gives Clang's driver for these arguments.
+    std::vector<std::string> driverCommand(const std::vector<std::string>& args)
+    {
+        compilerlib::DriverConfig config;
+        std::string error;
+        if (!compilerlib::resolveDriverConfig(args, config, error))
+            fail("resolveDriverConfig: " + error);
+        std::vector<std::string> command{config.clang_path};
+        if (config.force_cxx_driver)
+            command.push_back("--driver-mode=g++");
+        if (config.add_resource_dir)
+            command.insert(command.end(), {"-resource-dir", config.resource_dir});
+        if (config.add_sysroot)
+            command.insert(command.end(), {"-isysroot", config.sysroot});
+        command.insert(command.end(), args.begin(), args.end());
+        return command;
+    }
+
+    bool spawnAndWait(const std::vector<std::string>& argv)
+    {
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+        std::vector<char*> pointers;
+        for (const std::string& value : argv)
+            pointers.push_back(const_cast<char*>(value.c_str()));
+        pointers.push_back(nullptr);
+        pid_t pid = 0;
+        const int spawned =
+            posix_spawnp(&pid, pointers.front(), &actions, nullptr, pointers.data(), environ);
+        posix_spawn_file_actions_destroy(&actions);
+        if (spawned != 0)
+            return false;
+        int status = 0;
+        if (waitpid(pid, &status, 0) != pid)
+            return false;
+        return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+
     // ---- load ---------------------------------------------------------------------------------
 
     struct Loaded
@@ -789,58 +883,6 @@ namespace
 
     // ---- fixed --------------------------------------------------------------------------------
 
-    void initializeTargets()
-    {
-        llvm::InitializeAllTargetInfos();
-        llvm::InitializeAllTargets();
-        llvm::InitializeAllTargetMCs();
-        llvm::InitializeAllAsmParsers();
-        llvm::InitializeAllAsmPrinters();
-    }
-
-    std::vector<const char*> pointersTo(const std::vector<std::string>& strings)
-    {
-        std::vector<const char*> pointers;
-        for (const std::string& value : strings)
-            pointers.push_back(value.c_str());
-        return pointers;
-    }
-
-    struct QuietDiagnostics
-    {
-        clang::IgnoringDiagConsumer consumer;
-        clang::DiagnosticsEngine engine{llvm::makeIntrusiveRefCnt<clang::DiagnosticIDs>(),
-                                        llvm::makeIntrusiveRefCnt<clang::DiagnosticOptions>(),
-                                        &consumer, /*ShouldOwnClient=*/false};
-    };
-
-    // Clang's driver, as compilerlib creates it, building the compilation of driverArgs; with
-    // cc1Args, the arguments of its -cc1 job are copied there.
-    bool buildCompilation(const std::vector<std::string>& driverArgs,
-                          std::vector<std::string>* cc1Args)
-    {
-        QuietDiagnostics diagnostics;
-        clang::driver::Driver driver(driverArgs.front(), LLVM_DEFAULT_TARGET_TRIPLE,
-                                     diagnostics.engine, "cc", llvm::vfs::getRealFileSystem());
-        driver.setCheckInputsExist(false);
-        const std::vector<const char*> argv = pointersTo(driverArgs);
-        std::unique_ptr<clang::driver::Compilation> compilation(driver.BuildCompilation(argv));
-        if (!compilation || diagnostics.engine.hasErrorOccurred())
-            return false;
-        if (!cc1Args)
-            return true;
-        for (const clang::driver::Command& job : compilation->getJobs())
-        {
-            const llvm::opt::ArgStringList& arguments = job.getArguments();
-            if (!arguments.empty() && llvm::StringRef(arguments.front()) == "-cc1")
-            {
-                cc1Args->assign(arguments.begin(), arguments.end());
-                return true;
-            }
-        }
-        return false;
-    }
-
     // The -cc1 job in this process, with the bitcode written to memory, as compilerlib's
     // ToMemoryBitcode runs it, without compilerlib around it.
     bool runCc1(const std::vector<std::string>& cc1Args, std::string& bitcode)
@@ -866,28 +908,6 @@ namespace
         return ok;
     }
 
-    bool spawnAndWait(const std::vector<std::string>& argv)
-    {
-        posix_spawn_file_actions_t actions;
-        posix_spawn_file_actions_init(&actions);
-        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
-        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
-        std::vector<char*> pointers;
-        for (const std::string& value : argv)
-            pointers.push_back(const_cast<char*>(value.c_str()));
-        pointers.push_back(nullptr);
-        pid_t pid = 0;
-        const int spawned =
-            posix_spawnp(&pid, pointers.front(), &actions, nullptr, pointers.data(), environ);
-        posix_spawn_file_actions_destroy(&actions);
-        if (spawned != 0)
-            return false;
-        int status = 0;
-        if (waitpid(pid, &status, 0) != pid)
-            return false;
-        return WIFEXITED(status) && WEXITSTATUS(status) == 0;
-    }
-
     int fixedCommand(const Options& options)
     {
         const std::string kind = options.require("kind");
@@ -906,23 +926,11 @@ namespace
         initializeTargets();
         const double initSeconds = secondsBetween(initStart, Clock::now());
 
-        compilerlib::DriverConfig config;
-        std::string error;
-        if (!compilerlib::resolveDriverConfig(args, config, error))
-            fail("resolveDriverConfig: " + error);
-        // The command line compilerlib gives Clang's driver for these arguments.
-        std::vector<std::string> driverArgs{config.clang_path};
-        if (config.force_cxx_driver)
-            driverArgs.push_back("--driver-mode=g++");
-        if (config.add_resource_dir)
-            driverArgs.insert(driverArgs.end(), {"-resource-dir", config.resource_dir});
-        if (config.add_sysroot)
-            driverArgs.insert(driverArgs.end(), {"-isysroot", config.sysroot});
-        driverArgs.insert(driverArgs.end(), args.begin(), args.end());
+        const std::vector<std::string> driverArgs = driverCommand(args);
         std::vector<std::string> cc1Args;
         if (!buildCompilation(driverArgs, &cc1Args))
             fail("the driver gives no -cc1 job for " + options.require("source"));
-        std::vector<std::string> spawnCc1{config.clang_path};
+        std::vector<std::string> spawnCc1{driverArgs.front()};
         spawnCc1.insert(spawnCc1.end(), cc1Args.begin(), cc1Args.end());
 
         std::function<bool()> step;
