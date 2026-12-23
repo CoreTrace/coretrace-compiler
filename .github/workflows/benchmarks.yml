@@ -8,8 +8,10 @@
 # On demand with the suite `compilation`: compilerlib's compilations outside instrumentation,
 # measured with bench/compilation and scripts/bench/compilation.py, one campaign per job, in a
 # cgroup of 4 CPUs and 6 GiB. v0.14.0 is the reference; campaign b0 also measures another build
-# of it, for the noise, and v0.13.0. Every result, the corpora and the machine's description are
-# kept as the job's artifact.
+# of it, for the noise, and v0.13.0. A study follows the campaigns:
+#   b7a-check            precompiled headers that the sources share: what they change in the text,
+#                        the code, the debug information and the diagnostics, for every source
+# Every result, the corpora and the machine's description are kept as the job's artifact.
 name: Benchmarks
 
 on:
@@ -21,7 +23,7 @@ on:
         options: [instrumentation, compilation]
         default: instrumentation
       campaigns:
-        description: 'compilation: the campaigns, a JSON list of b0 to b6'
+        description: 'compilation: a JSON list of b0 to b6, b7a-check'
         default: '["b0", "b1", "b2", "b3", "b4", "b5"]'
       repetitions:
         description: "compilation: repetitions of each measure, 0 for each campaign's own"
@@ -119,7 +121,9 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y build-essential cmake ninja-build python3 strace unzip \
           libz3-dev pkg-config
-        sudo bash scripts/ci/install-llvm-apt.sh 20 llvm-20 llvm-20-dev clang-20 libclang-20-dev
+        packages=(llvm-20 llvm-20-dev clang-20 libclang-20-dev)
+        [[ "$CAMPAIGN" == b7a-check ]] && packages+=(clang-tools-20)
+        sudo bash scripts/ci/install-llvm-apt.sh 20 "${packages[@]}"
 
     - name: Lay out the versions and the corpora
       run: |
@@ -141,7 +145,7 @@ jobs:
         case "$CAMPAIGN" in
           b1) corpora= ;;
           b4) corpora="lua analyzer" ;;
-          b6) corpora=analyzer ;;
+          b6 | b7a*) corpora=analyzer ;;
           *) corpora="lua sqlite analyzer" ;;
         esac
         echo "$corpora" > /work/corpora.txt
@@ -221,15 +225,41 @@ jobs:
             > "/work/out/build-$version.log"
           echo "built $version in $(($(date +%s) - start)) s"
         done
+        cp /work/versions.txt /work/builds.txt
+
+    - name: Plan the precompiled headers
+      if: startsWith(matrix.campaign, 'b7a')
+      run: |
+        python3 -B scripts/bench/pch.py plan --corpus /work/corpus/analyzer.json \
+          --clang /usr/bin/clang-20 --out /work/out/pch/analyzer | tee /work/out/pch-plan.txt
+
+    # Every source, whether the run is reduced or not: a precompiled header that changes the code
+    # or the diagnostics is no candidate, whatever it saves.
+    - name: Check what the precompiled headers change
+      if: matrix.campaign == 'b7a-check'
+      run: |
+        check() { python3 -B scripts/bench/pch_check.py "$@"; }
+        bench=/work/build/v0.14.0/compile_bench
+        check traps --clang /usr/lib/llvm-20/bin/clang --out /work/out/check
+        check costs --corpus /work/corpus/analyzer.json --pch /work/out/pch/analyzer \
+          --bench "$bench" --clang /usr/lib/llvm-20/bin/clang --out /work/out/check
+        check check --corpus /work/corpus/analyzer.json --pch /work/out/pch/analyzer \
+          --bench "$bench" --llvm-bin /usr/lib/llvm-20/bin --out /work/out/check
+        # The analyzer whose sources are the corpus, as it is: it reads the bitcode of each way.
+        cmake --build /work/corpus-src/analyzer/build --target stack_usage_analyzer \
+          > /work/out/build-analyzer.log
+        check analyses --analyzer /work/corpus-src/analyzer/build/stack_usage_analyzer \
+          --out /work/out/check
 
     # The configurations rotate from one repetition to the next. Past the deadline, no run
     # starts. The step fails when the results are not whole; the next ones keep them all the same.
     - name: Measure
+      if: matrix.campaign != 'b7a-check'
       timeout-minutes: 315
       run: |
         args=(--campaign "$CAMPAIGN" --out /work/out --deadline-min 300)
-        for version in $(cat /work/versions.txt); do
-          args+=(--bench "$version=/work/build/$version/compile_bench")
+        for build in $(cat /work/builds.txt); do
+          args+=(--bench "$build=/work/build/$build/compile_bench")
         done
         for corpus in $(cat /work/corpora.txt); do
           args+=(--corpus "$corpus=/work/corpus/$corpus.json")
@@ -251,6 +281,13 @@ jobs:
           echo '```'
           cat /work/out/machine.txt /work/out/limits.txt 2>/dev/null || true
           echo '```'
+          sed 's/^/    /' /work/out/pch-plan.txt 2>/dev/null || true
+          for table in check/{traps,costs,check,analyses}; do
+            if [[ -f "/work/out/$table.md" ]]; then
+              printf '\n#### %s\n\n' "${table#*/}"
+              cat "/work/out/$table.md"
+            fi
+          done
           sed -n '2,$p' /work/out/report.md 2>/dev/null || true
         } >> "$GITHUB_STEP_SUMMARY"
 
