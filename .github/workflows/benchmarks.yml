@@ -280,7 +280,7 @@ jobs:
 
     # All with the resource directory of apt.llvm.org's build, so that every source reads the same
     # headers. The libraries of the LLVM project are linked with ThinLTO, by its own clang and
-    # lld, and need its libc++.
+    # lld, and need its libc++, with its ABI library, and Polly: its CMake packages name neither.
     - name: Build the measuring program with each build of LLVM
       if: matrix.campaign == 'b7b-lib'
       run: |
@@ -296,6 +296,9 @@ jobs:
                         -DCMAKE_CXX_COMPILER=/work/llvm/llvm.org/bin/clang++)
               options=(-DCMAKE_CXX_FLAGS=-stdlib=libc++
                 "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -static-libstdc++ -Wl,--thinlto-jobs=all")
+              libraries=(-L/work/llvm/llvm.org/lib
+                -l:libPolly.a -l:libPollyISL.a -l:libc++abi.a)
+              options+=("-DCMAKE_CXX_STANDARD_LIBRARIES=${libraries[*]}")
               ;;
             *) options=(-DCMAKE_EXE_LINKER_FLAGS=-Wl,--disable-new-dtags) ;;
           esac
