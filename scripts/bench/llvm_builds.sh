@@ -90,6 +90,7 @@ unpack() { # <directory> <name>
       # Of its 11 GiB, what compiling and linking need.
       xz -dc -T0 "$prefix.tar.xz" | tar -x -C "$prefix" --strip-components=1 --wildcards \
         '*/bin/clang' '*/bin/clang++' '*/bin/clang-20' '*/bin/lld' '*/bin/ld.lld' \
+        '*/bin/llvm-ar' '*/bin/llvm-ranlib' \
         '*/lib/libLLVM*.a' '*/lib/libclang*.a' '*/lib/cmake/llvm' '*/lib/cmake/clang' \
         '*/lib/clang' '*/lib/x86_64-unknown-linux-gnu' '*/include/llvm' '*/include/llvm-c' \
         '*/include/clang' '*/include/clang-c' '*/include/c++' \
