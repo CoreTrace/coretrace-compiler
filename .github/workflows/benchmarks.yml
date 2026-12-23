@@ -8,10 +8,12 @@
 # On demand with the suite `compilation`: compilerlib's compilations outside instrumentation,
 # measured with bench/compilation and scripts/bench/compilation.py, one campaign per job, in a
 # cgroup of 4 CPUs and 6 GiB. v0.14.0 is the reference; campaign b0 also measures another build
-# of it, for the noise, and v0.13.0. A study follows the campaigns:
+# of it, for the noise, and v0.13.0. Two studies follow the campaigns:
 #   b7a-check, b7a       precompiled headers that the sources share: what they change in the text,
 #                        the code, the debug information and the diagnostics, for every source and
 #                        without timing it; then what they save
+#   b7b-clang            the clang of LLVM 20.1.8 as apt.llvm.org, AlmaLinux, Fedora and the LLVM
+#                        project build it
 # Every result, the corpora and the machine's description are kept as the job's artifact.
 name: Benchmarks
 
@@ -24,7 +26,7 @@ on:
         options: [instrumentation, compilation]
         default: instrumentation
       campaigns:
-        description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a'
+        description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang'
         default: '["b0", "b1", "b2", "b3", "b4", "b5"]'
       repetitions:
         description: "compilation: repetitions of each measure, 0 for each campaign's own"
@@ -123,6 +125,9 @@ jobs:
         sudo apt-get install -y build-essential cmake ninja-build python3 strace unzip \
           libz3-dev pkg-config
         packages=(llvm-20 llvm-20-dev clang-20 libclang-20-dev)
+        if [[ "$CAMPAIGN" == b7b* ]]; then
+          sudo apt-get install -y libarchive-tools patchelf xz-utils
+        fi
         [[ "$CAMPAIGN" == b7a-check ]] && packages+=(clang-tools-20)
         sudo bash scripts/ci/install-llvm-apt.sh 20 "${packages[@]}"
 
@@ -150,13 +155,19 @@ jobs:
           *) corpora="lua sqlite analyzer" ;;
         esac
         echo "$corpora" > /work/corpora.txt
+        # The builds of LLVM have a target and a code model of their own when none is asked for:
+        # they get those of apt.llvm.org's.
+        arguments=()
+        if [[ "$CAMPAIGN" == b7b* ]]; then
+          arguments=(--argument=--target=x86_64-pc-linux-gnu --argument=-fPIE)
+        fi
         if [[ " $corpora " == *" lua "* ]]; then
           curl -fsSL --retry 5 -o /work/lua.tar.gz https://www.lua.org/ftp/lua-5.4.6.tar.gz
           echo "$LUA_SHA256  /work/lua.tar.gz" | sha256sum -c -
           mkdir -p /work/corpus-src/lua
           tar -xzf /work/lua.tar.gz -C /work/corpus-src/lua --strip-components=2 lua-5.4.6/src
           python3 -I -B scripts/bench/compilation.py corpus lua --src /work/corpus-src/lua \
-            --out /work/corpus/lua.json
+            --out /work/corpus/lua.json "${arguments[@]}"
         fi
         if [[ " $corpora " == *" sqlite "* ]]; then
           curl -fsSL --retry 5 -o /work/sqlite.zip \
@@ -164,7 +175,7 @@ jobs:
           echo "$SQLITE_SHA256  /work/sqlite.zip" | sha256sum -c -
           unzip -q -j /work/sqlite.zip -d /work/corpus-src/sqlite
           python3 -I -B scripts/bench/compilation.py corpus sqlite \
-            --src /work/corpus-src/sqlite --out /work/corpus/sqlite.json
+            --src /work/corpus-src/sqlite --out /work/corpus/sqlite.json "${arguments[@]}"
         fi
         if [[ " $corpora " == *" analyzer "* ]]; then
           # Configured, not built: its compile database is the corpus, as its Release build
@@ -179,7 +190,7 @@ jobs:
             > /work/out/analyzer-configure.log
           python3 -I -B scripts/bench/compilation.py corpus analyzer \
             --root /work/corpus-src/analyzer --build /work/corpus-src/analyzer/build \
-            --out /work/corpus/analyzer.json
+            --out /work/corpus/analyzer.json "${arguments[@]}"
         fi
 
     - name: Describe the machine and the versions
@@ -252,6 +263,19 @@ jobs:
         check analyses --analyzer /work/corpus-src/analyzer/build/stack_usage_analyzer \
           --out /work/out/check
 
+    - name: Unpack the other builds of LLVM 20.1.8
+      if: startsWith(matrix.campaign, 'b7b')
+      run: |
+        mkdir -p /work/llvm
+        ln -s /usr/lib/llvm-20 /work/llvm/apt
+        builds="almalinux fedora llvm.org"
+        # shellcheck disable=SC2086
+        scripts/bench/llvm_builds.sh unpack /work/llvm $builds
+        for build in apt $builds; do
+          scripts/bench/llvm_builds.sh describe "$build" "/work/llvm/$build"
+        done | tee /work/out/llvm-builds.txt
+        df -h /work | tail -1
+
     # The configurations rotate from one repetition to the next. Past the deadline, no run
     # starts. The step fails when the results are not whole; the next ones keep them all the same.
     - name: Measure
@@ -262,7 +286,14 @@ jobs:
         for build in $(cat /work/builds.txt); do
           args+=(--bench "$build=/work/build/$build/compile_bench")
         done
-        [[ "$CAMPAIGN" == b7a ]] && args+=(--pch /work/out/pch)
+        case "$CAMPAIGN" in
+          b7a) args+=(--pch /work/out/pch) ;;
+          b7b-clang)
+            for build in apt almalinux fedora llvm.org; do
+              args+=(--clang "$build=/work/llvm/$build/bin/clang")
+            done
+            ;;
+        esac
         for corpus in $(cat /work/corpora.txt); do
           args+=(--corpus "$corpus=/work/corpus/$corpus.json")
         done
@@ -283,7 +314,7 @@ jobs:
           echo '```'
           cat /work/out/machine.txt /work/out/limits.txt 2>/dev/null || true
           echo '```'
-          sed 's/^/    /' /work/out/pch-plan.txt 2>/dev/null || true
+          cat /work/out/{pch-plan,llvm-builds}.txt 2>/dev/null | sed 's/^/    /' || true
           for table in check/{traps,costs,check,analyses}; do
             if [[ -f "/work/out/$table.md" ]]; then
               printf '\n#### %s\n\n' "${table#*/}"
