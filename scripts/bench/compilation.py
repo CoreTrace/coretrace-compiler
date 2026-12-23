@@ -153,6 +153,13 @@ def rotated(items, rep):
     return items[shift:] + items[:shift]
 
 
+def at_threads(choices, *more):
+    """Each (label, bench, arguments) at 1 thread, then each at 2 threads."""
+    return [("%s, %d thread%s" % (label, jobs, "s" if jobs > 1 else ""), bench,
+             args + ["--jobs", str(jobs), *more]) for jobs in (1, 2)
+            for label, bench, args in choices]
+
+
 def campaign_configs(campaign, benches):
     """(label, bench, arguments of compile_bench load) of each configuration measured."""
     reference = benches[0][1]
@@ -190,9 +197,8 @@ def campaign_configs(campaign, benches):
                    ("bitcode with the AST kept", ["--mode", "bitcode", "--keep-ast"]),
                    ("bitcode with the heap kept", ["--mode", "bitcode", "--keep-heap"]),
                    ("roundtrip", ["--mode", "roundtrip"])]
-        return [("%s, %d thread%s" % (label, jobs, "s" if jobs > 1 else ""), reference,
-                 args + ["--jobs", str(jobs), "--consumer", "--consumer-passes", "3"])
-                for jobs in (1, 2) for label, args in choices]
+        return at_threads([(label, reference, args) for label, args in choices],
+                          "--consumer", "--consumer-passes", "3")
     raise SystemExit("unknown campaign " + campaign)
 
 
@@ -457,17 +463,16 @@ def run_command(options):
 # ---- Report -------------------------------------------------------------------------------
 
 MIB = 1024 * 1024
-# What b6 reports: the metric, its column, and the scale and digits of its medians.
-B6_MEASURES = [
-    ("load", "load (s)", 1, 2),
-    ("system", "system (s)", 1, 2),
-    ("faults", "page faults (thousands)", 1e-3, 0),
-    ("consumer", "analysis (s)", 1, 2),
-    ("total", "load, trim and analysis (s)", 1, 2),
-    ("anon_loaded", "RssAnon before trim (MiB)", 1, 0),
-    ("anon_trimmed", "RssAnon after trim (MiB)", 1, 0),
-    ("peak", "peak RSS (MiB)", 1, 0),
-]
+# What the campaigns in pairs report: the metric, its column, and the scale and digits of its
+# medians.
+LOAD = ("load", "load (s)", 1, 2)
+KERNEL = [("system", "system (s)", 1, 2), ("faults", "page faults (thousands)", 1e-3, 0)]
+MEMORY = [("anon_loaded", "RssAnon before trim (MiB)", 1, 0),
+          ("anon_trimmed", "RssAnon after trim (MiB)", 1, 0), ("peak", "peak RSS (MiB)", 1, 0)]
+MEASURES = {
+    "b6": [LOAD, *KERNEL, ("consumer", "analysis (s)", 1, 2),
+           ("total", "load, trim and analysis (s)", 1, 2), *MEMORY],
+}
 
 
 def summary(values):
@@ -676,28 +681,32 @@ def report_problems(lines, campaign_dir):
                   "that must give the same bitcode do.", ""]
 
 
-def report_b6(lines, found, configs):
+def report_pairs(lines, campaign, found, configs):
+    measures = MEASURES[campaign]
+    columns = [column for _, column, _, _ in measures]
+    names = list(dict.fromkeys(label.rsplit(", ", 1)[0] for label, _, _ in configs))
+    # What the others are compared with. b6: file is what the analyzer uses, and its other
+    # configurations change one thing in bitcode.
+    references = {"b6": ["file", "bitcode"]}[campaign]
     for corpus, by_config in found.items():
-        lines += ["#### b6, " + corpus, ""]
+        lines += ["#### %s, %s" % (campaign, corpus), ""]
         rows = []
         for label, _, _ in configs:
             runs = by_config.get(label, [])
             if runs:
                 rows.append([label, str(len(runs))] +
                             [cell(stat_of(runs, key), scale, digits)
-                             for key, _, scale, digits in B6_MEASURES] +
+                             for key, _, scale, digits in measures] +
                             [str(max(run["failures"] for run in runs))])
-        columns = [column for _, column, _, _ in B6_MEASURES]
         table(lines, ["configuration", "runs"] + columns + ["failures"], rows)
-        # file is what the analyzer uses; the others change one thing in bitcode.
-        for against in ("file", "bitcode"):
+        for against in references:
             rows = []
             for label, _, _ in configs:
-                name, threads = label.split(", ")
+                name, threads = label.rsplit(", ", 1)
                 reference = by_config.get("%s, %s" % (against, threads), [])
                 if name != against and label in by_config:
                     rows.append([label] + [paired_cell(by_config[label], reference, key)
-                                           for key, _, _, _ in B6_MEASURES])
+                                           for key, _, _, _ in measures])
             lines += ["Against %s at the same number of threads, in pairs of the same repetition: "
                       "median of the differences [extremes], and how many repetitions have the "
                       "sign of the median:" % against, ""]
@@ -872,8 +881,8 @@ def report_command(options):
             continue
         report_problems(lines, campaign_dir)
         configs = campaign_configs(campaign, [tuple(bench) for bench in spec["benches"]])
-        if campaign == "b6":
-            report_b6(lines, collect(campaign_dir), configs)
+        if campaign in MEASURES:
+            report_pairs(lines, campaign, collect(campaign_dir), configs)
             continue
         report_load(lines, campaign, collect(campaign_dir), configs)
         if campaign == "b2":
