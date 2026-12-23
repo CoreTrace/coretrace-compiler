@@ -141,7 +141,8 @@ describe() { # <name> <prefix>
   fi
   for file in bin/clang lib64/libclang-cpp.so.20.1 lib64/libLLVM.so.20.1 \
     lib/libclang-cpp.so.20.1 lib/libLLVM.so.20.1; do
-    [[ -e "$prefix/$file" ]] || continue
+    # Neither missing nor an empty stand-in.
+    [[ -s "$prefix/$file" ]] || continue
     file=$(readlink -f "$prefix/$file")
     needed=$("$TOOLS/llvm-readelf" -d "$file" | sed -nE 's/.*NEEDED.*\[(.*)\]/\1/p' | tr '\n' ' ')
     functions=$(functions_of "$file")
@@ -151,7 +152,7 @@ describe() { # <name> <prefix>
       "$("$TOOLS/llvm-readelf" -SW "$file" | grep -q '\.note\.bolt_info' &&
         echo 'rewritten by BOLT' || echo 'no mark of BOLT'); needs $needed"
   done
-  if [[ -e "$prefix/lib/libclangLex.a" && -s "$prefix/lib/libclangLex.a" ]]; then
+  if [[ -s "$prefix/lib/libclangLex.a" ]]; then
     work=$(mktemp -d)
     (cd "$work" && "$TOOLS/llvm-ar" x "$prefix/lib/libclangLex.a" Lexer.cpp.o)
     member="$work/Lexer.cpp.o"
