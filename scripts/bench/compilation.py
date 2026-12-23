@@ -6,7 +6,7 @@
   compilation.py corpus analyzer --root DIR --build DIR --out FILE
   compilation.py run --campaign NAME --out DIR --bench NAME=PATH [--bench ...]
                      [--corpus NAME=FILE ...] [--reps N] [--iterations N] [--limit N]
-                     [--deadline-min M] [--pch DIR]
+                     [--deadline-min M] [--pch DIR] [--clang NAME=PATH ...]
   compilation.py report --out DIR
 
 A corpus is a compile database of absolute directories and files, with the arguments
@@ -33,6 +33,8 @@ The first --bench is the reference; each campaign writes its runs under DIR/<cam
       roundtrip. System time and page faults tell the causes apart
   b7a  precompiled headers, at 1 and 2 threads: file as it is, then with each plan of
       scripts/bench/pch.py in --pch DIR/<corpus>, the making of the headers part of the load
+  b7b-clang  builds of one version of LLVM, one process per source, 1 and 2 at a time: the clang
+      of each --clang on the same -cc1 jobs
 
 The configurations rotate from one repetition to the next. Past the deadline, no run starts.
 Except for b1, the command then fails if the results are not whole, and keeps them: a run or a
@@ -59,7 +61,8 @@ from pathlib import Path
 
 MODES = ["file", "bitcode", "module"]
 # b6: as many as its configurations, so that each runs once at each place of the rotation.
-DEFAULT_REPS = {"b0": 6, "b1": 6, "b2": 6, "b3": 3, "b4": 6, "b5": 3, "b6": 10, "b7a": 10}
+DEFAULT_REPS = {"b0": 6, "b1": 6, "b2": 6, "b3": 3, "b4": 6, "b5": 3, "b6": 10, "b7a": 10,
+                "b7b-clang": 10}
 FIXED_KINDS = ["driver", "cc1", "compile-file", "compile-bitcode", "compile-module",
                "spawn-true", "spawn-cc1", "spawn-driver"]
 ONE_SHOT_KINDS = ["compile-file", "compile-bitcode", "compile-module", "spawn-driver"]
@@ -168,7 +171,7 @@ def at_threads(choices, *more):
             for label, bench, args in choices]
 
 
-def campaign_configs(campaign, benches):
+def campaign_configs(campaign, benches, clangs=()):
     """(label, bench, arguments of compile_bench load) of each configuration measured."""
     reference = benches[0][1]
     if campaign == "b0":
@@ -211,6 +214,9 @@ def campaign_configs(campaign, benches):
         plans = [(label, ["--pch", "%s/%s.json" % (PCH_DIR, plan)]) for label, plan in PCH_PLANS]
         return at_threads([(label, reference, ["--mode", "file"] + args)
                            for label, args in [("file", [])] + plans])
+    if campaign == "b7b-clang":
+        return at_threads([("clang of " + name, reference, ["--mode", "process", "--clang", path])
+                           for name, path in clangs])
     raise SystemExit("unknown campaign " + campaign)
 
 
@@ -284,8 +290,8 @@ def limited_compdb(path, limit, out_dir):
     return limited
 
 
-def run_load_campaign(options, out, benches, corpora, deadline):
-    configs = campaign_configs(options.campaign, benches)
+def run_load_campaign(options, out, benches, clangs, corpora, deadline):
+    configs = campaign_configs(options.campaign, benches, clangs)
     for rep in range(options.reps):
         for corpus, compdb in corpora:
             for label, bench, args in rotated(configs, rep):
@@ -340,12 +346,14 @@ def problems(campaign_dir):
     found, bitcodes = [], {}
     if not any(spec["sources"].values()):
         found.append("no source")
-    for label, bench, args in campaign_configs(spec["campaign"], spec["benches"]):
+    for label, bench, args in campaign_configs(spec["campaign"], spec["benches"],
+                                               spec.get("clangs", ())):
         gives_bitcode = args[args.index("--mode") + 1] != "module"
-        # What decides the bitcode of a source: compilerlib's version, the precompiled headers and
-        # the options of the IR.
+        # What decides the bitcode of a source: compilerlib's version, the clang or the
+        # precompiled headers, and the options of the IR.
         choices = (bench, "--discard-value-names" in args,
-                   *(args[args.index(name) + 1] for name in ("--debug", "--pch") if name in args))
+                   *(args[args.index(name) + 1] for name in ("--debug", "--pch", "--clang")
+                     if name in args))
         for corpus, sources in spec["sources"].items():
             for rep in range(spec["reps"]):
                 run = "%s, %s, repetition %d" % (corpus, label, rep)
@@ -458,8 +466,10 @@ def run_command(options):
     corpora = [(name, os.path.abspath(path))
                for name, path in (item.split("=", 1) for item in options.corpus)]
     corpora = [(name, limited_compdb(path, options.limit, out)) for name, path in corpora]
+    clangs = [item.split("=", 1) for item in options.clang]
     options.reps = options.reps or DEFAULT_REPS[options.campaign]
-    json.dump({"campaign": options.campaign, "benches": benches, "corpora": corpora,
+    json.dump({"campaign": options.campaign, "benches": benches, "clangs": clangs,
+               "corpora": corpora,
                "reps": options.reps, "iterations": options.iterations, "limit": options.limit,
                "sources": {name: [entry["file"] for entry in json.load(open(path))]
                            for name, path in corpora}},
@@ -468,7 +478,7 @@ def run_command(options):
     if options.campaign == "b1":
         run_fixed_campaign(options, out, benches, deadline)
     else:
-        run_load_campaign(options, out, benches, corpora, deadline)
+        run_load_campaign(options, out, benches, clangs, corpora, deadline)
         found = problems(out)
         if found:
             print("\n".join(["the results are not whole:"] + found))
@@ -489,6 +499,7 @@ MEASURES = {
     "b6": [LOAD, *KERNEL, ("consumer", "analysis (s)", 1, 2),
            ("total", "load, trim and analysis (s)", 1, 2), *MEMORY],
     "b7a": [LOAD, ("headers", "making the headers (s)", 1, 2), CPU, *KERNEL, *MEMORY],
+    "b7b-clang": [LOAD, CPU, *KERNEL, ("process", "largest process (MiB)", 1, 0)],
 }
 
 
@@ -555,6 +566,7 @@ def load_metrics(rundir):
         "cpu": result["load_cpu_user"] + result["load_cpu_system"],
         "system": result["load_cpu_system"], "faults": result.get("load_minor_faults"),
         "consumer": result.get("consumer_wall"), "headers": result.get("headers_wall"),
+        "process": (result.get("largest_process_kib") or 0) / 1024 or None,
         "total": result["load_wall"] + result.get("trim_wall", 0) + result.get("consumer_wall", 0),
         "anon_loaded": rss("memory_loaded"), "anon_trimmed": rss("memory_trimmed"),
         "anon_consumed": rss("memory_consumed"), "anon_released": rss("memory_released"),
@@ -703,8 +715,8 @@ def report_pairs(lines, campaign, found, configs):
     columns = [column for _, column, _, _ in measures]
     names = list(dict.fromkeys(label.rsplit(", ", 1)[0] for label, _, _ in configs))
     # What the others are compared with. b6: file is what the analyzer uses, and its other
-    # configurations change one thing in bitcode. b7a: file.
-    references = {"b6": ["file", "bitcode"], "b7a": ["file"]}[campaign]
+    # configurations change one thing in bitcode. b7a: file. The builds: each with those before.
+    references = {"b6": ["file", "bitcode"], "b7a": ["file"]}.get(campaign, names[:-1])
     for corpus, by_config in found.items():
         lines += ["#### %s, %s" % (campaign, corpus), ""]
         rows = []
@@ -717,11 +729,12 @@ def report_pairs(lines, campaign, found, configs):
                             [str(max(run["failures"] for run in runs))])
         table(lines, ["configuration", "runs"] + columns + ["failures"], rows)
         for against in references:
+            compared = names if campaign == "b6" else names[names.index(against):]
             rows = []
             for label, _, _ in configs:
                 name, threads = label.rsplit(", ", 1)
                 reference = by_config.get("%s, %s" % (against, threads), [])
-                if name != against and label in by_config:
+                if name in compared and name != against and label in by_config:
                     rows.append([label] + [paired_cell(by_config[label], reference, key)
                                            for key, _, _, _ in measures])
             lines += ["Against %s at the same number of threads, in pairs of the same repetition: "
@@ -897,7 +910,8 @@ def report_command(options):
             report_fixed(lines, campaign_dir)
             continue
         report_problems(lines, campaign_dir)
-        configs = campaign_configs(campaign, [tuple(bench) for bench in spec["benches"]])
+        configs = campaign_configs(campaign, [tuple(bench) for bench in spec["benches"]],
+                                   spec.get("clangs", ()))
         if campaign in MEASURES:
             report_pairs(lines, campaign, collect(campaign_dir), configs)
             continue
@@ -929,6 +943,7 @@ def main():
     run.add_argument("--limit", type=int, default=0, help="the first N sources of each corpus")
     run.add_argument("--deadline-min", type=float, default=240)
     run.add_argument("--pch", default="", help="b7a: the plans, in a directory per corpus")
+    run.add_argument("--clang", action="append", default=[], help="b7b-clang: NAME=PATH")
     report = commands.add_parser("report")
     report.add_argument("--out", required=True)
     options = parser.parse_args()

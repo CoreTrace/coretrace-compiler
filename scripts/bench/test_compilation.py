@@ -18,7 +18,8 @@ BENCH = """#!/usr/bin/env python3
 import argparse, json, os, sys
 parser = argparse.ArgumentParser(allow_abbrev=False)
 parser.add_argument("command")
-for name in ("--compdb", "--mode", "--tmp", "--out", "--jobs", "--consumer-passes", "--pch"):
+for name in ("--compdb", "--mode", "--tmp", "--out", "--jobs", "--consumer-passes", "--pch",
+             "--clang"):
     parser.add_argument(name)
 for name in ("--consumer", "--keep-ast", "--keep-heap", "--discard-value-names"):
     parser.add_argument(name, action="store_true")
@@ -28,7 +29,8 @@ units = [dict({step: 1.0 for step in steps}, file=entry["file"], ok=True, bytes=
          for entry in json.load(open(options.compdb))]
 if options.mode != "module":
     for unit in units:
-        unit["sha256"] = "bitcode %s %s %s" % (debug, options.discard_value_names, options.pch)
+        unit["sha256"] = "bitcode %s %s %s %s" % (
+            debug, options.discard_value_names, options.pch, options.clang)
 if os.environ.get("AT", "roundtrip") in (options.mode, os.path.basename(options.pch or "")) \
         and options.jobs == "2":
     fault = os.environ.get("FAULT")
@@ -47,6 +49,7 @@ json.dump({"load_wall": 7.0 if options.mode == "roundtrip" else 8.0,
            "load_minor_faults": 3000, "memory_loaded": {"RssAnon_kib": 300 * 1024},
            "trim_wall": 0.5, "memory_trimmed": {"RssAnon_kib": 200 * 1024},
            "consumer_wall": 2.0, "headers_wall": 1.5 if options.pch else None,
+           "largest_process_kib": 100 * 1024 if options.clang else None,
            "failures": sum(not unit["ok"] for unit in units),
            "units": units}, open(options.out, "w"))
 """
@@ -204,6 +207,19 @@ class Campaign(unittest.TestCase):
         self.assertEqual(ran.returncode, 1, ran.stdout)
         self.assertIn("/a.cpp has 2 different bitcodes: two, strict, 1 thread, repetition 0; "
                       "two, strict, 2 threads, repetition 0\n", ran.stdout)
+
+    def test_b7b_gives_each_clang_the_same_jobs(self):
+        ran = self.run_b7("b7b-clang", "--bench", "v=%s" % (self.directory / "bench"),
+                          "--clang", "apt=/apt/clang", "--clang", "fedora=/fedora/clang")
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        self.assertEqual(self.commands_of("b7b-clang"), {
+            "clang of %s, %s" % (name, threads):
+                {"mode": "process", "jobs": jobs, "clang": "/%s/clang" % name}
+            for name in ("apt", "fedora") for jobs, threads in (("1", "1 thread"),
+                                                                ("2", "2 threads"))})
+        rows = self.reported_rows("clang of fedora, 2 threads")
+        self.assertEqual(rows[0]["largest process (MiB)"], "100 [100-100]")
+        self.assertEqual(rows[1]["load (s)"], "+0.0 % [+0.0 to +0.0] 0/1")
 
     def test_a_campaign_cut_short_by_its_deadline_fails(self):
         ran = self.run_b6("--reps", "1", "--deadline-min", "0")
