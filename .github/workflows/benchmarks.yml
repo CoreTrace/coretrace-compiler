@@ -313,6 +313,20 @@ jobs:
         done
         echo apt apt-static almalinux fedora llvm.org > /work/builds.txt
 
+    # Every source again. A full run gives the digests of the modules, to hold against these.
+    - name: Compare the modules that each build gives
+      if: matrix.campaign == 'b7b-lib' && inputs.reduced
+      run: |
+        args=(--llvm-bin /usr/lib/llvm-20/bin --out /work/out)
+        for build in $(cat /work/builds.txt); do
+          args+=(--bench "$build=/work/build/$build/compile_bench")
+          [[ "$build" == apt-static ]] || args+=(--clang "$build=/work/llvm/$build/bin/clang")
+        done
+        for corpus in $(cat /work/corpora.txt); do
+          args+=(--corpus "$corpus=/work/corpus/$corpus.json")
+        done
+        python3 -B scripts/bench/ir_compare.py builds "${args[@]}"
+
     # The configurations rotate from one repetition to the next. Past the deadline, no run
     # starts. The step fails when the results are not whole; the next ones keep them all the same.
     - name: Measure
@@ -352,7 +366,7 @@ jobs:
           cat /work/out/machine.txt /work/out/limits.txt 2>/dev/null || true
           echo '```'
           cat /work/out/{pch-plan,llvm-builds}.txt 2>/dev/null | sed 's/^/    /' || true
-          for table in check/{traps,costs,check,analyses}; do
+          for table in check/{traps,costs,check,analyses} builds; do
             if [[ -f "/work/out/$table.md" ]]; then
               printf '\n#### %s\n\n' "${table#*/}"
               cat "/work/out/$table.md"
