@@ -80,6 +80,9 @@ class Texts(unittest.TestCase):
         self.assertEqual(ir_compare.first_difference("a", "a\nb"), ["", "b"])
         self.assertIsNone(ir_compare.first_difference("a\nb", "a\nb"))
 
+    def test_the_arguments_that_differ(self):
+        self.assertEqual(ir_compare.argument_changes(["-a", "-b", "-b"], ["-b", "-c"]),
+                         {"gone": ["-a", "-b"], "new": ["-c"]})
 
 
 if __name__ == "__main__":

@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Compares the modules that two compilations of a source give, for the campaigns b7:
+"""Compares the modules that two compilations of a source give, for the campaigns b7.
+
+  ir_compare.py builds --corpus NAME=FILE [--corpus ...] --bench NAME=PATH [--bench ...]
+                       --clang NAME=PATH [--clang ...] --llvm-bin DIR --out DIR [--jobs N]
+
+compares
   the code: the text of the module without its debug information, its local names and the order
   of the uses of each value included, then without those two
   the debug information: every node, a reference to another node replaced by what that one names,
   so that numbers and order do not count; and, among them, the types that lose or gain their
   definition or a member
 The version of Clang that a module names is left out: each build of LLVM writes its own.
+
+builds compiles each corpus with compilerlib linked with each build of LLVM (--bench) and with
+the clang of each (--clang), against the first --bench, and compares the arguments of the -cc1 job
+that each clang's driver builds. It writes builds.json in DIR, and prints a table.
 """
 
+import argparse
 import collections
 import concurrent.futures
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -165,3 +176,91 @@ def write_table(out, name, lines):
     text = "\n".join(lines) + "\n"
     Path(out, name + ".md").write_text(text)
     print(text)
+
+
+# ---- builds ---------------------------------------------------------------------------------
+
+def frontend_job(clang, unit):
+    """The arguments of the -cc1 job that the driver of a clang builds for a unit, without the
+    directories of this clang, which are its own."""
+    ran = subprocess.run([clang, *unit["arguments"], "-g", "-emit-llvm", unit["file"], "-o",
+                          "out.bc", "-###"], cwd=unit["directory"], check=True, text=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    job = next(line for line in ran.stderr.splitlines() if '"-cc1"' in line)
+    prefix = os.path.dirname(os.path.dirname(os.path.realpath(clang)))
+    return [argument.replace(prefix, "<this build>") for argument in shlex.split(job)[1:]]
+
+
+def argument_changes(alone, after):
+    one, other = collections.Counter(alone), collections.Counter(after)
+    return {"gone": sorted((one - other).elements()), "new": sorted((other - one).elements())}
+
+
+def builds_command(options):
+    benches, clangs, corpora = ([item.split("=", 1) for item in given] for given in
+                                (options.bench, options.clang, options.corpus))
+    ways = [("compilerlib on " + name, path, ("file",)) for name, path in benches] + \
+        [("clang of " + name, benches[0][1], ("process", "--clang", path))
+         for name, path in clangs]
+    reference = ways[0][0]
+    found = {"reference": reference, "corpora": {}, "jobs": {}}
+    lines = ["Against %s, over the sources of each corpus:" % reference, "",
+             "| corpus | build | sources | failures | code identical | other names or order of "
+             "uses only | code different | same debug information |", "|" + "---|" * 8]
+    for corpus, path in corpora:
+        units = json.loads(Path(path).read_text())
+        directory = os.path.join(options.out, "builds", corpus)
+        results = {way: load(bench, path, os.path.join(directory, way), options.jobs, mode,
+                             ["--keep-bitcode"]) for way, bench, mode in ways}
+        names = [way for way, _, _ in ways[1:]]
+        compared = compare_sources(options.llvm_bin, directory, len(units), names, reference,
+                                   options.jobs)
+        found["corpora"][corpus] = {}
+        for way in names:
+            facts = {"failures": results[way]["failures"], "code": collections.Counter(),
+                     "same_debug_information": 0, "differences": {}}
+            for unit, comparisons in zip(units, compared):
+                comparison = comparisons.get(way)
+                if comparison is None:
+                    continue
+                facts["code"][comparison["code"]] += 1
+                same = not any(comparison["debug"].values())
+                facts["same_debug_information"] += same
+                if not same or comparison["code"] != "identical":
+                    facts["differences"][unit["file"]] = comparison
+            found["corpora"][corpus][way] = facts
+            lines.append("| %s | %s | %d | %d | %d | %d | %d | %d |" % (
+                corpus, way, len(units), facts["failures"], facts["code"]["identical"],
+                facts["code"]["other local names or order of uses"], facts["code"]["different"],
+                facts["same_debug_information"]))
+        shutil.rmtree(directory)
+        jobs = {name: frontend_job(clang, units[0]) for name, clang in clangs}
+        first = jobs[clangs[0][0]] if clangs else []
+        found["jobs"][corpus] = {name: argument_changes(first, job) for name, job in jobs.items()}
+    lines += ["", "The -cc1 job that each clang's own driver builds, against the one of the "
+              "first; the campaigns give every clang the same job:", ""]
+    lines += ["- %s, %s: gone %s; new %s" % (corpus, name, changes["gone"] or "none",
+                                            changes["new"] or "none")
+              for corpus, by_name in found["jobs"].items() for name, changes in by_name.items()]
+    Path(options.out, "builds.json").write_text(json.dumps(found, indent=1))
+    write_table(options.out, "builds", lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    builds = commands.add_parser("builds")
+    builds.add_argument("--corpus", action="append", required=True)
+    builds.add_argument("--bench", action="append", required=True)
+    builds.add_argument("--clang", action="append", default=[])
+    builds.add_argument("--llvm-bin", required=True)
+    builds.add_argument("--out", required=True)
+    builds.add_argument("--jobs", type=int, default=os.cpu_count())
+    options = parser.parse_args()
+    os.makedirs(options.out, exist_ok=True)
+    builds_command(options)
+
+
+if __name__ == "__main__":
+    main()
