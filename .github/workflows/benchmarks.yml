@@ -278,8 +278,8 @@ jobs:
         done | tee /work/out/llvm-builds.txt
         df -h /work | tail -1
 
-    # All with the resource directory of apt.llvm.org's build, so that every source reads the same
-    # headers. The libraries of the LLVM project are linked with ThinLTO, by its own clang and
+    # All with the resource directory and the clang of apt.llvm.org's build, which the driver starts
+    # from: every source then reads the same headers, under the same names. The libraries of the LLVM project are linked with ThinLTO, by its own clang and
     # lld, and need its libc++, with its ABI library, and Polly: its CMake packages name neither.
     - name: Build the measuring program with each build of LLVM
       if: matrix.campaign == 'b7b-lib'
@@ -306,6 +306,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release "${compiler[@]}" "${options[@]}" \
             -DLLVM_DIR="$packages/llvm" -DClang_DIR="$packages/clang" \
             -DCLANG_RESOURCE_DIR=/usr/lib/llvm-20/lib/clang/20 \
+            -DCLANG_EXECUTABLE=/usr/lib/llvm-20/bin/clang-20 \
             -DCORETRACE_COMPILER_DIR=/work/src/v0.14.0 > "/work/out/configure-$build.log"
           cmake --build "/work/build/$build" --target compile_bench \
             > "/work/out/build-$build.log"
