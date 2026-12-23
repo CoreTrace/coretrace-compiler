@@ -7,6 +7,7 @@
 //   compile_bench load  --compdb FILE --mode MODE --tmp DIR --out FILE [--treatment T] [--jobs N]
 //                       [--consumer] [--consumer-passes N] [--debug FLAG] [--discard-value-names]
 //                       [--keep-ast] [--keep-heap] [--time-trace-dir DIR]
+//                       [--clang PATH]
 //   compile_bench fixed --source FILE --kind KIND --iterations N --tmp DIR --out FILE
 //   compile_bench check --compdb FILE --tmp DIR --out FILE
 //
@@ -19,6 +20,9 @@
 //   module     compileToModule() gives the module
 //   roundtrip  compileToModule(), then the module is written as bitcode, to a file, read back and
 //              parsed: the steps of `file`, each timed on its own
+//   process    the clang of --clang runs the -cc1 job of the same compilation, one process per
+//              source, and writes the bitcode to a file, read back and parsed: the job is built by
+//              the Clang this program is linked with, so that every clang gets the same one
 // T, after `module` only: none, dead-constants (Constant::removeDeadConstantUsers on every global
 // value), clone (CloneModule, then the compiled module is dropped).
 // --consumer then works on every module, on one thread, as a stand-in for an analysis: dominator
@@ -595,12 +599,16 @@ namespace
         return command;
     }
 
-    bool spawnAndWait(const std::vector<std::string>& argv)
+    // Quiet: what the process writes is dropped, instead of joining what this one writes.
+    bool spawnAndWait(const std::vector<std::string>& argv, bool quiet)
     {
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);
-        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
-        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+        if (quiet)
+        {
+            posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+            posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+        }
         std::vector<char*> pointers;
         for (const std::string& value : argv)
             pointers.push_back(const_cast<char*>(value.c_str()));
@@ -615,6 +623,24 @@ namespace
         if (waitpid(pid, &status, 0) != pid)
             return false;
         return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+
+    // The compilation of args by another clang: the -cc1 job that this program's Clang builds.
+    compilerlib::CompileResult runClang(const std::string& clang,
+                                        const std::vector<std::string>& args)
+    {
+        compilerlib::CompileResult result{};
+        std::vector<std::string> job;
+        if (!buildCompilation(driverCommand(args), &job))
+        {
+            result.diagnostics = "the driver gives no -cc1 job";
+            return result;
+        }
+        job.insert(job.begin(), clang);
+        result.success = spawnAndWait(job, /*quiet=*/false);
+        if (!result.success)
+            result.diagnostics = clang + " failed, see what it wrote";
+        return result;
     }
 
     // ---- load ---------------------------------------------------------------------------------
@@ -685,7 +711,7 @@ namespace
         const std::string tmp = options.require("tmp");
         const std::string traces = options.get("time-trace-dir");
         const unsigned jobs = std::stoul(options.get("jobs", "1"));
-        const std::set<std::string> modes{"file", "bitcode", "module", "roundtrip"};
+        const std::set<std::string> modes{"file", "bitcode", "module", "roundtrip", "process"};
         if (!modes.count(mode))
             fail("unknown mode " + mode);
         if (treatment != "none" && treatment != "dead-constants" && treatment != "clone")
@@ -694,6 +720,8 @@ namespace
             fail("a treatment applies to the module mode only");
         if (options.has("keep-heap"))
             keepFreedMemory();
+        if (mode == "process")
+            initializeTargets();
 
         std::vector<Loaded> loaded(units.size());
         std::vector<UnitResult> results(units.size());
@@ -723,18 +751,21 @@ namespace
                 };
 
                 std::string bytes;
-                if (mode == "file" || mode == "bitcode")
+                if (mode == "file" || mode == "bitcode" || mode == "process")
                 {
-                    compilerlib::CompileResult compiled = compilerlib::compile(
-                        args, mode == "file" ? compilerlib::OutputMode::ToFile
-                                             : compilerlib::OutputMode::ToMemoryBitcode);
+                    compilerlib::CompileResult compiled =
+                        mode == "process"
+                            ? runClang(options.require("clang"), args)
+                            : compilerlib::compile(
+                                  args, mode == "file" ? compilerlib::OutputMode::ToFile
+                                                       : compilerlib::OutputMode::ToMemoryBitcode);
                     lap(result.compile);
                     if (!compiled.success)
                     {
                         result.error = compiled.diagnostics;
                         return;
                     }
-                    if (mode == "file")
+                    if (mode != "bitcode")
                     {
                         if (!readFile(output, bytes))
                         {
@@ -836,6 +867,12 @@ namespace
             {"load_cpu_system", cpuEnd.system - cpuStart.system},
             {"load_minor_faults", cpuEnd.minorFaults - cpuStart.minorFaults},
         };
+        if (mode == "process")
+        {
+            rusage children{};
+            getrusage(RUSAGE_CHILDREN, &children);
+            root["largest_process_kib"] = static_cast<int64_t>(children.ru_maxrss);
+        }
         root["memory_loaded"] = memorySnapshot();
 #if defined(__GLIBC__)
         // As coretrace-stack-analyzer does once loading ends.
@@ -968,11 +1005,11 @@ namespace
                 return result.success && result.module != nullptr;
             };
         else if (kind == "spawn-true")
-            step = [] { return spawnAndWait({"true"}); };
+            step = [] { return spawnAndWait({"true"}, /*quiet=*/true); };
         else if (kind == "spawn-cc1")
-            step = [&] { return spawnAndWait(spawnCc1); };
+            step = [&] { return spawnAndWait(spawnCc1, /*quiet=*/true); };
         else if (kind == "spawn-driver")
-            step = [&] { return spawnAndWait(driverArgs); };
+            step = [&] { return spawnAndWait(driverArgs, /*quiet=*/true); };
         else
             fail("unknown kind " + kind);
 
