@@ -9,8 +9,9 @@
 # measured with bench/compilation and scripts/bench/compilation.py, one campaign per job, in a
 # cgroup of 4 CPUs and 6 GiB. v0.14.0 is the reference; campaign b0 also measures another build
 # of it, for the noise, and v0.13.0. A study follows the campaigns:
-#   b7a-check            precompiled headers that the sources share: what they change in the text,
-#                        the code, the debug information and the diagnostics, for every source
+#   b7a-check, b7a       precompiled headers that the sources share: what they change in the text,
+#                        the code, the debug information and the diagnostics, for every source and
+#                        without timing it; then what they save
 # Every result, the corpora and the machine's description are kept as the job's artifact.
 name: Benchmarks
 
@@ -23,7 +24,7 @@ on:
         options: [instrumentation, compilation]
         default: instrumentation
       campaigns:
-        description: 'compilation: a JSON list of b0 to b6, b7a-check'
+        description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a'
         default: '["b0", "b1", "b2", "b3", "b4", "b5"]'
       repetitions:
         description: "compilation: repetitions of each measure, 0 for each campaign's own"
@@ -261,6 +262,7 @@ jobs:
         for build in $(cat /work/builds.txt); do
           args+=(--bench "$build=/work/build/$build/compile_bench")
         done
+        [[ "$CAMPAIGN" == b7a ]] && args+=(--pch /work/out/pch)
         for corpus in $(cat /work/corpora.txt); do
           args+=(--corpus "$corpus=/work/corpus/$corpus.json")
         done
