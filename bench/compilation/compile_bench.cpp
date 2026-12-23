@@ -239,12 +239,20 @@ namespace
         int64_t minorFaults = 0;
     };
 
+    // Of this process, and of those it ran and waited for.
     CpuTimes processCpu()
     {
-        rusage usage{};
-        getrusage(RUSAGE_SELF, &usage);
+        CpuTimes times;
         auto seconds = [](const timeval& value) { return value.tv_sec + value.tv_usec / 1e6; };
-        return {seconds(usage.ru_utime), seconds(usage.ru_stime), usage.ru_minflt};
+        for (const int who : {RUSAGE_SELF, RUSAGE_CHILDREN})
+        {
+            rusage usage{};
+            getrusage(who, &usage);
+            times.user += seconds(usage.ru_utime);
+            times.system += seconds(usage.ru_stime);
+            times.minorFaults += usage.ru_minflt;
+        }
+        return times;
     }
 
     // By default glibc gives the free end of an arena back to the system, and maps a large
