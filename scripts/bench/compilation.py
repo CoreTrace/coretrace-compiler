@@ -6,7 +6,7 @@
   compilation.py corpus analyzer --root DIR --build DIR --out FILE
   compilation.py run --campaign NAME --out DIR --bench NAME=PATH [--bench ...]
                      [--corpus NAME=FILE ...] [--reps N] [--iterations N] [--limit N]
-                     [--deadline-min M]
+                     [--deadline-min M] [--pch DIR]
   compilation.py report --out DIR
 
 A corpus is a compile database of absolute directories and files, with the arguments
@@ -31,13 +31,16 @@ The first --bench is the reference; each campaign writes its runs under DIR/<cam
       bitcode as they are; bitcode with the AST kept while the backend runs, then with the
       freed memory kept for the next source (glibc's settings as one experiment); the
       roundtrip. System time and page faults tell the causes apart
+  b7a  precompiled headers, at 1 and 2 threads: file as it is, then with each plan of
+      scripts/bench/pch.py in --pch DIR/<corpus>, the making of the headers part of the load
 
 The configurations rotate from one repetition to the next. Past the deadline, no run starts.
 Except for b1, the command then fails if the results are not whole, and keeps them: a run or a
 source missing, a run that crashed, a compilation that failed, a digest missing, or two
 configurations that must give the same bitcode and do not.
 The report gives medians over the repetitions, with their minimum and maximum; every
-difference it gives compares medians, but those of b6, which pair two runs of one repetition.
+difference it gives compares medians, but those of b6 and after, which pair two runs of one
+repetition.
 """
 
 import argparse
@@ -56,7 +59,7 @@ from pathlib import Path
 
 MODES = ["file", "bitcode", "module"]
 # b6: as many as its configurations, so that each runs once at each place of the rotation.
-DEFAULT_REPS = {"b0": 6, "b1": 6, "b2": 6, "b3": 3, "b4": 6, "b5": 3, "b6": 10}
+DEFAULT_REPS = {"b0": 6, "b1": 6, "b2": 6, "b3": 3, "b4": 6, "b5": 3, "b6": 10, "b7a": 10}
 FIXED_KINDS = ["driver", "cc1", "compile-file", "compile-bitcode", "compile-module",
                "spawn-true", "spawn-cc1", "spawn-driver"]
 ONE_SHOT_KINDS = ["compile-file", "compile-bitcode", "compile-module", "spawn-driver"]
@@ -66,6 +69,11 @@ FIXED_SOURCES = {
     "cstdio.cpp": "#include <cstdio>\nint main() { std::puts(\"x\"); }\n",
 }
 TRACE_DIR = "@TRACE_DIR@"
+PCH_DIR = "@PCH_DIR@"
+PCH_PLANS = [("true prefixes", "prefix"),
+             ("true prefixes, templates instantiated", "prefix-instantiated"),
+             ("strict", "strict"), ("strict, templates instantiated", "strict-instantiated"),
+             ("common, templates instantiated", "common-instantiated")]
 # The -ftime-trace totals the report shows, nested as the comments say.
 PHASES = ["Frontend", "Source", "ParseClass", "ParseFunctionDefinition", "InstantiateClass",
           "InstantiateFunction", "PerformPendingInstantiations", "CodeGen Function", "DebugType",
@@ -199,6 +207,10 @@ def campaign_configs(campaign, benches):
                    ("roundtrip", ["--mode", "roundtrip"])]
         return at_threads([(label, reference, args) for label, args in choices],
                           "--consumer", "--consumer-passes", "3")
+    if campaign == "b7a":
+        plans = [(label, ["--pch", "%s/%s.json" % (PCH_DIR, plan)]) for label, plan in PCH_PLANS]
+        return at_threads([(label, reference, ["--mode", "file"] + args)
+                           for label, args in [("file", [])] + plans])
     raise SystemExit("unknown campaign " + campaign)
 
 
@@ -285,7 +297,9 @@ def run_load_campaign(options, out, benches, corpora, deadline):
                 command = [bench, "load", "--compdb", compdb, "--tmp",
                            os.path.join(rundir, "tmp"), "--out",
                            os.path.join(rundir, "result.json")]
-                command += [traces if arg == TRACE_DIR else arg for arg in args]
+                command += [traces if arg == TRACE_DIR else
+                            arg.replace(PCH_DIR, os.path.join(options.pch, corpus))
+                            for arg in args]
                 if TRACE_DIR in args:
                     os.makedirs(traces)
                 # The other runs still tell something when one crashes.
@@ -328,9 +342,10 @@ def problems(campaign_dir):
         found.append("no source")
     for label, bench, args in campaign_configs(spec["campaign"], spec["benches"]):
         gives_bitcode = args[args.index("--mode") + 1] != "module"
-        # What decides the bitcode of a source: compilerlib's version and the options of the IR.
-        choices = (bench, *(arg for arg in args
-                            if arg.startswith("-g") or arg == "--discard-value-names"))
+        # What decides the bitcode of a source: compilerlib's version, the precompiled headers and
+        # the options of the IR.
+        choices = (bench, "--discard-value-names" in args,
+                   *(args[args.index(name) + 1] for name in ("--debug", "--pch") if name in args))
         for corpus, sources in spec["sources"].items():
             for rep in range(spec["reps"]):
                 run = "%s, %s, repetition %d" % (corpus, label, rep)
@@ -466,12 +481,14 @@ MIB = 1024 * 1024
 # What the campaigns in pairs report: the metric, its column, and the scale and digits of its
 # medians.
 LOAD = ("load", "load (s)", 1, 2)
+CPU = ("cpu", "CPU (s)", 1, 1)
 KERNEL = [("system", "system (s)", 1, 2), ("faults", "page faults (thousands)", 1e-3, 0)]
 MEMORY = [("anon_loaded", "RssAnon before trim (MiB)", 1, 0),
           ("anon_trimmed", "RssAnon after trim (MiB)", 1, 0), ("peak", "peak RSS (MiB)", 1, 0)]
 MEASURES = {
     "b6": [LOAD, *KERNEL, ("consumer", "analysis (s)", 1, 2),
            ("total", "load, trim and analysis (s)", 1, 2), *MEMORY],
+    "b7a": [LOAD, ("headers", "making the headers (s)", 1, 2), CPU, *KERNEL, *MEMORY],
 }
 
 
@@ -537,7 +554,7 @@ def load_metrics(rundir):
         "parse": total("parse"), "cleanup": total("cleanup"), "treatment": total("treatment"),
         "cpu": result["load_cpu_user"] + result["load_cpu_system"],
         "system": result["load_cpu_system"], "faults": result.get("load_minor_faults"),
-        "consumer": result.get("consumer_wall"),
+        "consumer": result.get("consumer_wall"), "headers": result.get("headers_wall"),
         "total": result["load_wall"] + result.get("trim_wall", 0) + result.get("consumer_wall", 0),
         "anon_loaded": rss("memory_loaded"), "anon_trimmed": rss("memory_trimmed"),
         "anon_consumed": rss("memory_consumed"), "anon_released": rss("memory_released"),
@@ -686,8 +703,8 @@ def report_pairs(lines, campaign, found, configs):
     columns = [column for _, column, _, _ in measures]
     names = list(dict.fromkeys(label.rsplit(", ", 1)[0] for label, _, _ in configs))
     # What the others are compared with. b6: file is what the analyzer uses, and its other
-    # configurations change one thing in bitcode.
-    references = {"b6": ["file", "bitcode"]}[campaign]
+    # configurations change one thing in bitcode. b7a: file.
+    references = {"b6": ["file", "bitcode"], "b7a": ["file"]}[campaign]
     for corpus, by_config in found.items():
         lines += ["#### %s, %s" % (campaign, corpus), ""]
         rows = []
@@ -911,6 +928,7 @@ def main():
     run.add_argument("--iterations", type=int, default=0)
     run.add_argument("--limit", type=int, default=0, help="the first N sources of each corpus")
     run.add_argument("--deadline-min", type=float, default=240)
+    run.add_argument("--pch", default="", help="b7a: the plans, in a directory per corpus")
     report = commands.add_parser("report")
     report.add_argument("--out", required=True)
     options = parser.parse_args()

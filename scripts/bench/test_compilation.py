@@ -18,7 +18,7 @@ BENCH = """#!/usr/bin/env python3
 import argparse, json, os, sys
 parser = argparse.ArgumentParser(allow_abbrev=False)
 parser.add_argument("command")
-for name in ("--compdb", "--mode", "--tmp", "--out", "--jobs", "--consumer-passes"):
+for name in ("--compdb", "--mode", "--tmp", "--out", "--jobs", "--consumer-passes", "--pch"):
     parser.add_argument(name)
 for name in ("--consumer", "--keep-ast", "--keep-heap", "--discard-value-names"):
     parser.add_argument(name, action="store_true")
@@ -28,8 +28,9 @@ units = [dict({step: 1.0 for step in steps}, file=entry["file"], ok=True, bytes=
          for entry in json.load(open(options.compdb))]
 if options.mode != "module":
     for unit in units:
-        unit["sha256"] = "bitcode %s %s" % (debug, options.discard_value_names)
-if options.mode == "roundtrip" and options.jobs == "2":
+        unit["sha256"] = "bitcode %s %s %s" % (debug, options.discard_value_names, options.pch)
+if os.environ.get("AT", "roundtrip") in (options.mode, os.path.basename(options.pch or "")) \
+        and options.jobs == "2":
     fault = os.environ.get("FAULT")
     if fault == "crash":
         sys.exit("out of memory")
@@ -45,7 +46,8 @@ json.dump({"load_wall": 7.0 if options.mode == "roundtrip" else 8.0,
            "load_cpu_user": 5.0, "load_cpu_system": 1.25,
            "load_minor_faults": 3000, "memory_loaded": {"RssAnon_kib": 300 * 1024},
            "trim_wall": 0.5, "memory_trimmed": {"RssAnon_kib": 200 * 1024},
-           "consumer_wall": 2.0, "failures": sum(not unit["ok"] for unit in units),
+           "consumer_wall": 2.0, "headers_wall": 1.5 if options.pch else None,
+           "failures": sum(not unit["ok"] for unit in units),
            "units": units}, open(options.out, "w"))
 """
 
@@ -91,16 +93,32 @@ class Campaign(unittest.TestCase):
         (self.directory / "two.json").write_text(json.dumps(
             [{"directory": "/", "file": "/%s.cpp" % name, "arguments": []} for name in "ab"]))
 
-    def command(self, *arguments, fault=""):
+    def command(self, *arguments, fault="", at="roundtrip"):
         return subprocess.run([sys.executable, "-B", compilation.__file__, *arguments],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                              env=dict(os.environ, FAULT=fault))
+                              env=dict(os.environ, FAULT=fault, AT=at))
 
     def run_b6(self, *arguments, campaign="b6", fault=""):
         return self.command("run", "--campaign", campaign, "--out", str(self.out),
                             "--bench", "v=%s" % (self.directory / "bench"),
                             "--corpus", "two=%s" % (self.directory / "two.json"), *arguments,
                             fault=fault)
+
+    def run_b7(self, campaign, *arguments, **faults):
+        return self.command("run", "--campaign", campaign, "--out", str(self.out), "--reps", "1",
+                            "--corpus", "two=%s" % (self.directory / "two.json"), *arguments,
+                            **faults)
+
+    def commands_of(self, campaign):
+        """What each configuration asked compile_bench, but for its directories."""
+        asked = {}
+        for path in self.out.glob(campaign + "/two/*/rep0/meta.json"):
+            meta = json.loads(path.read_text())
+            command = meta["command"]
+            asked[meta["config"]] = {command[i][2:]: command[i + 1]
+                                     for i in range(1, len(command), 2)
+                                     if command[i] not in ("--compdb", "--tmp", "--out")}
+        return asked
 
     def reported_rows(self, configuration):
         """The rows of a configuration in the report, one per table, by column."""
@@ -165,6 +183,27 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(len(list(self.out.glob("b6/two/*/rep0/meta.json"))), 10)
                 self.assertIn("- " + problem + "\n",
                               self.command("report", "--out", str(self.out)).stdout)
+
+    def test_b7a_measures_file_with_each_plan_of_its_corpus(self):
+        ran = self.run_b7("b7a", "--bench", "v=%s" % (self.directory / "bench"), "--pch", "/plans")
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        asked = self.commands_of("b7a")
+        self.assertEqual(asked["file, 2 threads"], {"mode": "file", "jobs": "2"})
+        self.assertEqual(asked["strict, 1 thread"],
+                         {"mode": "file", "jobs": "1", "pch": "/plans/two/strict.json"})
+        self.assertEqual({command.get("pch", "").split("/")[-1] for command in asked.values()},
+                         {"", "prefix.json", "prefix-instantiated.json", "strict.json",
+                          "strict-instantiated.json", "common-instantiated.json"})
+        self.assertEqual(len(asked), 12)
+        row = self.reported_rows("strict, templates instantiated, 2 threads")[0]
+        self.assertEqual(row["making the headers (s)"], "1.50 [1.50-1.50]")
+
+    def test_a_plan_gives_its_own_bitcode_but_always_the_same(self):
+        bench = ("--bench", "v=%s" % (self.directory / "bench"), "--pch", "/plans")
+        ran = self.run_b7("b7a", *bench, fault="other bitcode", at="strict.json")
+        self.assertEqual(ran.returncode, 1, ran.stdout)
+        self.assertIn("/a.cpp has 2 different bitcodes: two, strict, 1 thread, repetition 0; "
+                      "two, strict, 2 threads, repetition 0\n", ran.stdout)
 
     def test_a_campaign_cut_short_by_its_deadline_fails(self):
         ran = self.run_b6("--reps", "1", "--deadline-min", "0")
