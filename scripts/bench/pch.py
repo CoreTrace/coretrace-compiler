@@ -2,21 +2,49 @@
 # SPDX-License-Identifier: Apache-2.0
 """Precompiled headers that the sources of a corpus can share, for the campaign b7a.
 
+  pch.py plan --corpus FILE --clang PATH --out DIR [--jobs N]
+
 Clang reads a precompiled header before the source, so what it holds comes first, whatever the
-source includes first. Groups of sources, from the text clang -E gives of each: those whose text
-begins the same (true prefixes), and those that all read the same system headers, in any order.
+source includes first. plan preprocesses every source and makes three kinds of headers, by what
+they change in the text the parser reads:
+
+  prefix  a true prefix: all that several sources read first, the headers they include in turn
+          included, is the same text in the same order. The precompiled header changes nothing in
+          what the parser reads
+  strict  the system headers that all the sources of a group read anyway: the same text, in
+          another order. C++ gives no guarantee about the order, save for the standard library's
+          headers: what comes out has to be compared
+  common  the system headers that half of the sources read: some sources read text they do not
+          ask for, which can hide a missing #include. For exploration only
+
+Sources share a precompiled header only if they have the same arguments. Each kind is checked by
+preprocessing the source again behind its header: a source whose text would not be as said above
+gets no precompiled header. DIR/<kind>.json is the plan that compile_bench takes with --pch;
+<kind>-instantiated.json is the same with the templates of the headers instantiated in the
+precompiled header (-fpch-instantiate-templates). DIR/study.json has what was found: how many
+sources share their first inclusions, as written and as the parser reads them, the headers whose
+text depends on what comes before them, and the time the plan took.
 """
 
+import argparse
 import collections
+import concurrent.futures
 import hashlib
+import json
 import os
 import re
+import subprocess
+import sys
+import time
 
 MARK = re.compile(r'^# (\d+) "((?:[^"\\]|\\.)*)"((?: \d)*)$')
 INCLUSION = re.compile(r'^\s*#\s*include\s*(<[^>]+>|"[^"]+")')
 # Headers a library keeps for its own ones, and files that are no header.
 INTERNAL = re.compile(r"(^|/)(asm|asm-generic|backward|bits|debug|ext|gnu|linux|pstl)/"
                       r"|(^|/)__|\.(def|inc|tcc)$")
+# Below this many bytes of text, a precompiled header costs as much to load as to read.
+SMALLEST = 200000
+KINDS = ["prefix", "strict", "common"]
 
 Group = collections.namedtuple("Group", "sources headers")
 
@@ -203,3 +231,164 @@ def common_group(readings, name):
     sources = sorted(readings)
     points = entry_points(sources, readings, headers, name)
     return [Group(sources, points)] if len(sources) > 1 and points else []
+
+
+# ---- plan -----------------------------------------------------------------------------------
+
+def preprocess(clang, unit, *more):
+    arguments = [argument for argument in unit["arguments"] if argument != "-c"]
+    ran = subprocess.run([clang, *arguments, *more, "-E", unit["file"]], cwd=unit["directory"],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         errors="replace")
+    if ran.returncode != 0:
+        raise SystemExit("cannot preprocess %s:\n%s" % (unit["file"], ran.stderr[-2000:]))
+    return ran.stdout.splitlines()
+
+
+def read_source(clang, unit):
+    return Reading(preprocess(clang, unit))
+
+
+def check_source(clang, unit, header):
+    return compare_texts(preprocess(clang, unit), preprocess(clang, unit, "-include", header))
+
+
+def header_language(source):
+    return "c-header" if source.endswith(".c") else "c++-header"
+
+
+def search_directories(clang, unit):
+    """Where the angle brackets of this unit look, in order."""
+    arguments = [argument for argument in unit["arguments"] if argument != "-c"]
+    ran = subprocess.run([clang, *arguments, "-E", "-v", "-x", header_language(unit["file"]),
+                          os.devnull], cwd=unit["directory"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.PIPE, text=True, check=True)
+    listed = ran.stderr.split("#include <...> search starts here:\n")[1]
+    return [os.path.normpath(line.strip()) for line in
+            listed.split("End of search list.")[0].splitlines()]
+
+
+def share_first(units, count):
+    """How many sources begin with the same inclusions, as written, as another one."""
+    first = collections.Counter()
+    for unit in units:
+        with open(unit["file"], errors="replace") as source:
+            written = direct_inclusions(source.read())[:count]
+        if len(written) == count:
+            first[(tuple(unit["arguments"]), tuple(written))] += 1
+    return sum(sources for sources in first.values() if sources > 1)
+
+
+def plan_command(options):
+    started = time.monotonic()
+    with open(options.corpus) as corpus:
+        units = {unit["file"]: unit for unit in json.load(corpus)}
+    os.makedirs(options.out, exist_ok=True)
+    pool = concurrent.futures.ProcessPoolExecutor(options.jobs)
+    readings = dict(zip(units, pool.map(read_source, [options.clang] * len(units),
+                                        units.values())))
+    read_seconds = time.monotonic() - started
+    families = {}
+    for file, unit in units.items():
+        families.setdefault((unit["directory"], *unit["arguments"]), []).append(file)
+
+    groups = {kind: [] for kind in KINDS}
+    for files in families.values():
+        members = {file: readings[file] for file in files}
+        search = search_directories(options.clang, units[files[0]])
+
+        def name(header, search=search, members=members):
+            system = any(header in reading.system for reading in members.values())
+            return spelled(header, search) if system else None
+
+        for kind, found in (("prefix", prefix_groups(members, name, SMALLEST)),
+                            ("strict", strict_groups(members, name)),
+                            ("common", common_group(members, name))):
+            groups[kind] += [(group, name) for group in found]
+    planned_seconds = time.monotonic() - started
+
+    total = sum(sum(reading.sizes.values()) for reading in readings.values())
+    study = {"sources": len(units), "text_bytes": total,
+             "command_lines": sorted(map(len, families.values()), reverse=True),
+             "sources_sharing_their_first_inclusions_as_written":
+                 {count: share_first(units.values(), count) for count in (1, 2, 3)},
+             "preprocessing_seconds": read_seconds, "planning_seconds": planned_seconds,
+             "headers_whose_text_varies": varying_headers(readings), "kinds": {}}
+    accepted = {"prefix": {"same text, same order"},
+                "strict": {"same text, same order", "same text, other order"},
+                "common": {"same text, same order", "same text, other order", "text added"}}
+    for kind in KINDS:
+        plan = {"headers": [], "sources": {}}
+        facts = {"headers": [], "texts": collections.Counter(), "alone": {}}
+        for index, (group, name) in enumerate(groups[kind]):
+            header = os.path.join(os.path.abspath(options.out), "%s-%d.hpp" % (kind, index))
+            with open(header, "w") as out:
+                for path in group.headers:
+                    short = name(path)
+                    out.write('#include %s\n' % ("<%s>" % short if short else '"%s"' % path))
+            checks = dict(zip(group.sources, pool.map(
+                check_source, [options.clang] * len(group.sources),
+                [units[source] for source in group.sources], [header] * len(group.sources))))
+            first = units[group.sources[0]]
+            plan["headers"].append({
+                "directory": first["directory"], "file": header,
+                "arguments": [argument for argument in first["arguments"] if argument != "-c"] +
+                             ["-x", header_language(first["file"])]})
+            for source, check in checks.items():
+                facts["texts"][check["kind"]] += 1
+                if check["kind"] in accepted[kind]:
+                    plan["sources"][source] = index
+                else:
+                    facts["alone"][source] = check
+            facts["headers"].append({
+                "file": header, "sources": group.sources, "includes": group.headers,
+                "lines_moved": sum(check["moved"] for check in checks.values()),
+                "lines_added": sum(check["added"] for check in checks.values())})
+        study["kinds"][kind] = facts
+        for suffix, more in (("", []), ("-instantiated", ["-fpch-instantiate-templates"])):
+            headers = [dict(header, arguments=header["arguments"] + more)
+                       for header in plan["headers"]]
+            with open(os.path.join(options.out, kind + suffix + ".json"), "w") as out:
+                json.dump({"headers": headers, "sources": plan["sources"]}, out, indent=1)
+        print("%-6s %d precompiled headers for %d sources: %s%s" % (
+            kind, len(plan["headers"]), len(plan["sources"]),
+            ", ".join("%d with %s" % (count, text) for text, count in facts["texts"].items()),
+            "; left alone: %s" % ", ".join(facts["alone"]) if facts["alone"] else ""))
+    with open(os.path.join(options.out, "study.json"), "w") as out:
+        json.dump(study, out, indent=1)
+    print("%d sources, %.0f MB of text; command lines %s; sharing their first 1, 2 and 3 "
+          "inclusions as written: %s; preprocessed in %.1f s, planned in %.1f s" % (
+              len(units), total / 1e6, study["command_lines"],
+              list(study["sources_sharing_their_first_inclusions_as_written"].values()),
+              read_seconds, planned_seconds))
+    if groups["prefix"] and set(study["kinds"]["prefix"]["texts"]) != {"same text, same order"}:
+        sys.exit("a true prefix changes the text of a source")
+
+
+def varying_headers(readings):
+    """The headers of several sources whose text is not the same in all of them."""
+    texts = {}
+    for reading in readings.values():
+        for header, text in reading.texts.items():
+            texts.setdefault(header, collections.Counter())[text] += 1
+    shared = {header: found for header, found in texts.items() if sum(found.values()) > 1}
+    return {"shared_headers": len(shared),
+            "varying": {header: sorted(found.values(), reverse=True)
+                        for header, found in shared.items() if len(found) > 1}}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    plan = commands.add_parser("plan")
+    plan.add_argument("--corpus", required=True)
+    plan.add_argument("--clang", required=True)
+    plan.add_argument("--out", required=True)
+    plan.add_argument("--jobs", type=int, default=os.cpu_count())
+    options = parser.parse_args()
+    plan_command(options)
+
+
+if __name__ == "__main__":
+    main()
