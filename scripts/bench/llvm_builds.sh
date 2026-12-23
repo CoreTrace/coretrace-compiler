@@ -11,9 +11,12 @@
 #   apt-static  apt.llvm.org's own static libraries, where its packages choose the shared ones
 #
 #   llvm_builds.sh unpack <directory> <name>...   gives <directory>/<name>/{bin,include,lib...}
+#   llvm_builds.sh describe <name> <prefix>       says how a build was made, from its files alone
 #
 # What is downloaded is checked against the digests below.
 set -euo pipefail
+
+TOOLS="${LLVM_TOOLS:-/usr/lib/llvm-20/bin}"
 
 ALMALINUX=https://vault.almalinux.org/9.7/AppStream/x86_64/os/Packages
 ALMALINUX_PACKAGES=(
@@ -112,7 +115,61 @@ unpack() { # <directory> <name>
   esac
 }
 
-command="${1:?usage: llvm_builds.sh unpack <directory> <name>...}"
+# The names of the functions of a binary: its symbols, or the compressed table of those that
+# Fedora and AlmaLinux leave in theirs.
+functions_of() { # <file>
+  local table
+  table=$(mktemp)
+  if "$TOOLS/llvm-readelf" -SW "$1" | grep -q ' \.gnu_debugdata '; then
+    "$TOOLS/llvm-objcopy" --dump-section ".gnu_debugdata=$table.xz" "$1" /dev/null
+    xz -dc "$table.xz" > "$table"
+    "$TOOLS/llvm-nm" "$table"
+  else
+    "$TOOLS/llvm-nm" "$1" 2> /dev/null || true
+  fi
+  rm -f "$table" "$table.xz"
+}
+
+describe() { # <name> <prefix>
+  local prefix file needed profile member work functions promoted
+  prefix=$(readlink -f "$2")
+  echo "== $1: $("$prefix/bin/clang" --version | head -1)"
+  profile=$(find "$prefix/" -name 'llvm-pgo.profdata' -print -quit)
+  if [[ -n "$profile" ]]; then
+    echo "ships the profile it was built with: $("$TOOLS/llvm-profdata" show "$profile" |
+      grep -E '^(Total functions|Total count)' | tr '\n' ' ')"
+  fi
+  for file in bin/clang lib64/libclang-cpp.so.20.1 lib64/libLLVM.so.20.1 \
+    lib/libclang-cpp.so.20.1 lib/libLLVM.so.20.1; do
+    [[ -e "$prefix/$file" ]] || continue
+    file=$(readlink -f "$prefix/$file")
+    needed=$("$TOOLS/llvm-readelf" -d "$file" | sed -nE 's/.*NEEDED.*\[(.*)\]/\1/p' | tr '\n' ' ')
+    functions=$(functions_of "$file")
+    promoted="$(grep -c '\.llvm\.[0-9]' <<< "$functions" || true) functions promoted by ThinLTO"
+    [[ -n "$functions" ]] || promoted="no table of its functions, ThinLTO cannot be told"
+    echo "$(basename "$file"): $(stat -c %s "$file") bytes, $promoted," \
+      "$("$TOOLS/llvm-readelf" -SW "$file" | grep -q '\.note\.bolt_info' &&
+        echo 'rewritten by BOLT' || echo 'no mark of BOLT'); needs $needed"
+  done
+  if [[ -e "$prefix/lib/libclangLex.a" && -s "$prefix/lib/libclangLex.a" ]]; then
+    work=$(mktemp -d)
+    (cd "$work" && "$TOOLS/llvm-ar" x "$prefix/lib/libclangLex.a" Lexer.cpp.o)
+    member="$work/Lexer.cpp.o"
+    echo "static libraries: $(file -b "$member" | cut -d, -f1)"
+    if "$TOOLS/llvm-dis" "$member" -o "$work/Lexer.ll" 2> /dev/null; then
+      echo "  Lexer.cpp: $(grep -cE '^define .*!prof' "$work/Lexer.ll") of" \
+        "$(grep -c '^define' "$work/Lexer.ll") functions have an entry count from a profile" \
+        "($(grep -oE '"InstrProf"|"SampleProfile"' "$work/Lexer.ll" | head -1))," \
+        "$(grep -c '_ZNSt3__1' "$work/Lexer.ll") lines use libc++"
+    else
+      echo "  Lexer.cpp: $("$TOOLS/llvm-readelf" -SW "$member" |
+        grep -cE ' \.text\.(hot|unlikely)\.' || true) sections placed by a profile"
+    fi
+    rm -r "$work"
+  fi
+}
+
+command="${1:?usage: llvm_builds.sh unpack <directory> <name>... | describe <name> <prefix>}"
 shift
 case "$command" in
   unpack)
@@ -120,5 +177,6 @@ case "$command" in
     shift
     for name in "$@"; do unpack "$directory" "$name"; done
     ;;
+  describe) describe "$@" ;;
   *) echo "llvm_builds: unknown command $command" >&2; exit 2 ;;
 esac
