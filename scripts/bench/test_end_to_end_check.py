@@ -31,6 +31,8 @@ for unit in json.load(open(options["compdb"])):
         '!99 = !{!"clang version 20.1.8 (%s)"}\\n' % (os.path.dirname(sys.argv[0])[-3:])
     if headers:
         text = text.replace("line: 7,", "line: 70,")
+    if other == "defaults" and options["compdb"].endswith("plain.json"):
+        text = text.replace("ret void", "unreachable")
     if headers and other == "code":
         text = text.replace("ret void", "unreachable")
     if headers and other == "order":
@@ -71,17 +73,18 @@ class Check(unittest.TestCase):
         for name, text in programs + [("llvm/opt", PRINT), ("llvm/llvm-dis", PRINT)]:
             (self.root / name).write_text(text)
             (self.root / name).chmod(0o755)
-        (self.root / "corpus.json").write_text(json.dumps(
-            [{"directory": str(self.root), "file": str(self.root / name),
-              "arguments": ["-isystem", str(self.root / "include"), "-c"]}
-             for name in ("one.cpp", "two.cpp")]))
+        for corpus in ("campaign", "docker", "plain"):
+            (self.root / (corpus + ".json")).write_text(json.dumps(
+                [{"directory": str(self.root), "file": str(self.root / name),
+                  "arguments": ["-isystem", str(self.root / "include"), "-c"]}
+                 for name in ("one.cpp", "two.cpp")]))
 
     def check(self, *more, **other):
         for build, what in other.items():
             (self.root / build / "OTHER").write_text(what)
         ran = subprocess.run(
             [sys.executable, "-B", end_to_end_check.__file__, "--out", str(self.root / "out"),
-             *("--%s-corpus=%s" % (name, self.root / "corpus.json")
+             *("--%s-corpus=%s" % (name, self.root / (name + ".json"))
                for name in ("campaign", "docker", "plain")),
              "--resource-dir", "/clang", "--llvm-bin", str(self.root / "llvm"),
              "--revision", "v14", "--jobs", "2",
@@ -121,6 +124,24 @@ class Check(unittest.TestCase):
                       "lookup error: undefined symbol: LLVMInitializeM68kTarget\n", ran.stdout)
         # Its bitcode against the one of the program linked with these libraries.
         self.assertEqual(rows["program of new, libraries of apt of libraries"]["same code"], "2")
+
+    def test_a_build_that_takes_the_place_of_another_must_do_so_everywhere(self):
+        alone = ("--no-headers", "--drop-in")
+        ran, rows = self.check(*alone, "--libraries=new=/apt/lib")
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        self.assertEqual(set(rows), {
+            "%s of %s" % (name, group) for name in ("apt", "new")
+            for group in ("campaign", "docker", "plain")} | {
+                "program of apt, libraries of new of libraries"})
+        ran, _ = self.check(*alone, "--libraries=new=/new/lib")
+        self.assertEqual(ran.returncode, 1, ran.stdout)
+        self.assertIn("**program of apt, libraries of new: does not run**", ran.stdout)
+        ran, _ = self.check(*alone, new="defaults")
+        self.assertEqual(ran.returncode, 1, ran.stdout)
+        self.assertIn("**plain, new: 2 sources with other code**", ran.stdout)
+        # Other defaults are expected of a build that does not claim to be the same.
+        ran, _ = self.check("--no-headers", new="defaults")
+        self.assertEqual(ran.returncode, 0, ran.stdout)
 
     def test_the_same_functions_in_another_order_are_told_from_other_ones(self):
         for what, order, other in (("order", "2", "0"), ("code", "0", "2")):

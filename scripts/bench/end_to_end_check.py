@@ -6,7 +6,7 @@ without timing them.
   end_to_end_check.py --campaign-corpus FILE --docker-corpus FILE --plain-corpus FILE
                       --build NAME=DIR [--build ...] [--libraries NAME=DIR ...]
                       --resource-dir DIR --llvm-bin DIR --revision SHA --out DIR [--jobs N]
-                      [-- ARGUMENT OF THE ANALYZER...]
+                      [--no-headers] [--drop-in] [-- ARGUMENT OF THE ANALYZER...]
 
 The bitcode and Clang's diagnostics are those of the analyzer itself: its compile IR cache, empty
 before each run, keeps them. Its entries also name the version of coretrace-compiler that the
@@ -27,7 +27,9 @@ functions, other order" is the same text, function by function, global by global
 them in another order. DIR has identity.json, with the functions and the debug information that
 differ, and the bitcode of the sources whose code differs. The command fails if, in the groups
 campaign and docker, a source has other diagnostics, a configuration another report, or a build
-without precompiled headers other code.
+without precompiled headers other code. --no-headers leaves the precompiled headers out. With
+--drop-in, for builds that claim to take the place of the first, the command also fails if that
+happens in the other groups: with other defaults, or if a program does not run on its libraries.
 """
 
 import argparse
@@ -139,7 +141,7 @@ def variants(options, out, builds):
                                 ("docker", options.docker_corpus, ("--compdb-fast",))):
         for name, directory in builds.items():
             yield Variant(group, name, (group, first), directory, corpus, more)
-        for name, directory in builds.items():
+        for name, directory in builds.items() if options.headers else ():
             plan = os.path.join(out, "plans", group, name)
             os.makedirs(plan)
             subprocess.run(planner("plan", directory, corpus, options.resource_dir, plan, "--kinds",
@@ -219,6 +221,8 @@ def main():
     parser.add_argument("--build", action="append", required=True)
     parser.add_argument("--libraries", action="append", default=[])
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
+    parser.add_argument("--no-headers", dest="headers", action="store_false")
+    parser.add_argument("--drop-in", action="store_true")
     parser.add_argument("arguments", nargs="*", help="after --, the options of the analyzer")
     options = parser.parse_args()
     out = os.path.abspath(options.out)
@@ -233,6 +237,8 @@ def main():
             variant.run(options, out, sources)
             if variant.failure:
                 failures.append("%s, %s: %s" % (variant.group, variant.name, variant.failure))
+                if options.drop_in:
+                    problems.append("%s: does not run" % variant.name)
                 continue
             done[variant.group, variant.name] = variant
             for revision in variant.revisions - {options.revision}:
@@ -250,6 +256,8 @@ def main():
             found.setdefault(variant.group, {})[variant.name] = facts
             if variant.group in ("campaign", "docker"):
                 problems += broken(variant.name, facts, len(sources))
+            elif options.drop_in:
+                problems += broken("%s, %s" % (variant.group, variant.name), facts, len(sources))
             Path(out, "identity.json").write_text(json.dumps(found, indent=1))
             print("%s, %s: compared" % (variant.group, variant.name), flush=True)
     # The bitcode of the sources that differ in their code, and of the same ones in the reference.
