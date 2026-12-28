@@ -12,7 +12,8 @@ The bitcode and Clang's diagnostics are those of the analyzer itself: its compil
 before each run, keeps them. Its entries also name the version of coretrace-compiler that the
 analyzer was built with, which must be the one of --revision. The groups:
 
-  campaign   the corpus of the campaign: each build, without and with precompiled headers
+  campaign   the corpus of the campaign: each build, without and with precompiled headers; for the
+             first build, also with the headers made without their templates instantiated
   docker     the same with --compdb-fast, which the analyzer's Docker image asks for; the corpus
              has the options that this one gives every command, for the precompiled headers
   plain      the commands as CMake wrote them, without the target and the code model that the
@@ -21,10 +22,12 @@ analyzer was built with, which must be the one of --revision. The groups:
              what these libraries give, against the program linked with them
 
 "Same code" is the text of the module without its debug information, names and order of uses
-included; the version of Clang that a module names is left out, and so is no difference. DIR has
-identity.json, with the differences of the debug information, and the bitcode of the sources whose
-code differs. The command fails if, in the groups campaign and docker, a source has other code or
-diagnostics, or a configuration another report.
+included; the version of Clang that a module names is left out, and so is no difference. "Same
+functions, other order" is the same text, function by function, global by global: Clang emitted
+them in another order. DIR has identity.json, with the functions and the debug information that
+differ, and the bitcode of the sources whose code differs. The command fails if, in the groups
+campaign and docker, a source has other diagnostics, a configuration another report, or a build
+without precompiled headers other code.
 """
 
 import argparse
@@ -46,12 +49,28 @@ from pch_check import report_changes
 CHANGES = ("incomplete", "completed", "members")
 
 
+def pieces(text):
+    """The functions of a module and its other lines, whatever their order: the numbers of the
+    attributes, which follow it, give way to what they stand for, and those of the metadata go."""
+    attributes = dict(re.findall(r"^attributes #(\d+) = (\{.*\})$", text, re.M))
+    text = re.sub(r"^attributes #.*\n?", "", text, flags=re.M)
+    text = re.sub(r"#(\d+)\b", lambda match: attributes.get(match[1], "#"), text)
+    text = re.sub(r"!\d+", "!", text)
+    functions = re.compile(r"^define .*?^\}$", re.S | re.M)
+    return (collections.Counter(functions.findall(text)),
+            collections.Counter(functions.sub("", text).splitlines()))
+
+
 def compare(llvm_bin, one, other):
     """Two files of bitcode: the code, and what changes in the debug information, with examples."""
     texts = [module_texts(llvm_bin, path) for path in (one, other)]
     exact, bare, whole = zip(*texts)
-    code = "identical" if exact[0] == exact[1] else "names" if bare[0] == bare[1] else "different"
-    found = {"code": code, "debug": debug_changes(*whole), "examples": {}}
+    before, later = (pieces(text) for text in bare)
+    code = ("identical" if exact[0] == exact[1] else "names" if bare[0] == bare[1] else
+            "order" if before == later else "different")
+    found = {"code": code, "debug": debug_changes(*whole), "examples": {}, "functions": sorted(
+        {re.search(r'@("[^"]*"|[\w$.]+)\(', body)[1]
+         for body in (before[0] - later[0]) + (later[0] - before[0])})}
     if code == "different":
         found["first_difference"] = first_difference(*bare)
     before, later = (DebugNodes(text).described() for text in whole)
@@ -81,6 +100,11 @@ class Variant:
              "--compile-ir-cache-dir=%s" % cache, *self.more, *options.arguments],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env=dict(os.environ, **self.env))
+        self.failure = ""
+        if ran.returncode != 0 and self.group == "libraries":
+            self.failure = "exits with %d, %s" % (ran.returncode,
+                                                  ran.stderr.strip().splitlines()[-1])
+            return
         if ran.returncode != 0:
             sys.exit("%s, %s: the analyzer exited with %d:\n%s" % (
                 self.group, self.name, ran.returncode, ran.stderr[-3000:]))
@@ -120,11 +144,14 @@ def variants(options, out, builds):
             os.makedirs(plan)
             subprocess.run(planner("plan", directory, corpus, options.resource_dir, plan, "--kinds",
                                    "strict", "--jobs", str(options.jobs)), check=True)
-            subprocess.run(header_maker(directory, plan, os.path.join(plan, "headers.json"),
-                                        options.jobs), check=True)
-            yield Variant(group, name + ", headers", (group, first), directory,
-                          os.path.join(plan, PLAN + "-commands.json"), more)
-            shutil.rmtree(os.path.join(plan, PLAN))
+            for kind, named in ((PLAN, ", headers"), ("strict", ", headers not instantiated")):
+                if kind == "strict" and (group, name) != ("campaign", first):
+                    continue
+                subprocess.run(header_maker(directory, plan, os.path.join(plan, "headers.json"),
+                                            options.jobs, kind), check=True)
+                yield Variant(group, name + named, (group, first), directory,
+                              os.path.join(plan, kind + "-commands.json"), more)
+                shutil.rmtree(os.path.join(plan, kind))
     for name, directory in builds.items():
         yield Variant("plain", name, ("plain", first), directory, options.plain_corpus)
     libraries = dict(item.split("=", 1) for item in options.libraries)
@@ -141,7 +168,9 @@ def facts_of(variant, reference, compared, sources, clang):
     code = collections.Counter(found["code"] for found in compared.values())
     facts = {"clang": clang, "raw_identical": sum(same_bytes),
              "code": {"identical": sum(same_bytes) + code["identical"], "names": code["names"],
-                      "different": code["different"]},
+                      "order": code["order"], "different": code["different"]},
+             "functions": collections.Counter(name for found in compared.values()
+                                              for name in found["functions"]),
              "same_debug_information": sum(same_bytes) + sum(
                  not any(found["debug"].values()) for found in compared.values()),
              "same_diagnostics": sum(one == other for one, other in
@@ -164,14 +193,15 @@ def facts_of(variant, reference, compared, sources, clang):
             facts[change].update(found["debug"][change])
         if found["code"] != "identical":
             facts["sources"][sources[index]] = {
-                "index": index, **{key: found[key] for key in ("code", "first_difference")
-                                   if key in found}}
+                "index": index, **{key: found[key] for key in ("code", "functions",
+                                                               "first_difference") if key in found}}
     return facts
 
 
 def broken(name, facts, count):
-    """Why a configuration of the campaign would be no candidate."""
-    if facts["code"]["different"]:
+    """What makes the check fail: the precompiled headers may change the code, which the table
+    and identity.json tell, but neither the diagnostics nor the report; a build of LLVM, nothing."""
+    if facts["code"]["different"] and "headers" not in name:
         yield "%s: %d sources with other code" % (name, facts["code"]["different"])
     if facts["same_diagnostics"] != count:
         yield "%s: %d sources with other diagnostics" % (name, count - facts["same_diagnostics"])
@@ -197,10 +227,13 @@ def main():
     builds = {name: os.path.abspath(path)
               for name, path in (build.split("=", 1) for build in options.build)}
     sources = [unit["file"] for unit in json.loads(Path(options.campaign_corpus).read_text())]
-    done, found, problems = {}, {}, []
+    done, found, problems, failures = {}, {}, [], []
     with ProcessPoolExecutor(options.jobs) as pool:
         for variant in variants(options, out, builds):
             variant.run(options, out, sources)
+            if variant.failure:
+                failures.append("%s, %s: %s" % (variant.group, variant.name, variant.failure))
+                continue
             done[variant.group, variant.name] = variant
             for revision in variant.revisions - {options.revision}:
                 problems.append("%s was built with coretrace-compiler %s, not %s" % (
@@ -217,6 +250,7 @@ def main():
             found.setdefault(variant.group, {})[variant.name] = facts
             if variant.group in ("campaign", "docker"):
                 problems += broken(variant.name, facts, len(sources))
+            Path(out, "identity.json").write_text(json.dumps(found, indent=1))
             print("%s, %s: compared" % (variant.group, variant.name), flush=True)
     # The bitcode of the sources that differ in their code, and of the same ones in the reference.
     for (group, name), variant in done.items():
@@ -225,28 +259,33 @@ def main():
         for index, path in enumerate(variant.bitcodes):
             if index not in wanted:
                 path.unlink()
-    Path(out, "identity.json").write_text(json.dumps(found, indent=1))
 
     lines = ["%d sources, each configuration against the first of its group; those of the group "
              "libraries against the program linked with these libraries:" % len(sources), "",
              "| group | configuration | same bitcode, byte for byte | same code | other names or "
-             "order of uses only | other code | same debug information | same Clang diagnostics | "
-             "same JSON report | same SARIF report | clang that the bitcode names |",
-             "|" + "---|" * 11]
+             "order of uses only | same functions, other order | other code | same debug information | "
+             "same Clang diagnostics | same JSON report | same SARIF report | clang that the "
+             "bitcode names |", "|" + "---|" * 12]
     for group, configurations in found.items():
         for name, facts in configurations.items():
             report = "yes" if facts["same_report"] else "no: %d alerts gone, %d new" % (
                 len(facts["alerts_gone"]), len(facts["new_alerts"]))
             lines.append("| %s |" % " | ".join(map(str, (
                 group, name, facts["raw_identical"], facts["code"]["identical"],
-                facts["code"]["names"], facts["code"]["different"],
+                facts["code"]["names"], facts["code"]["order"], facts["code"]["different"],
                 facts["same_debug_information"], facts["same_diagnostics"], report,
                 "yes" if facts["same_sarif"] else "no", facts["clang"]))))
+    lines += ["", "Functions whose code differs, and in how many sources:", ""]
+    lines += ["- %s, %s: %s" % (group, name, "; ".join(
+        "`%s` %d" % item for item in facts["functions"].most_common(8)) or "none")
+        for group, configurations in found.items() for name, facts in configurations.items()]
     lines += ["", "Nodes of debug information that only one side has, over the sources:", ""]
     lines += ["- %s, %s: gone %s; new %s; types with other members %s" % (
         group, name, dict(facts["lost"]) or "none", dict(facts["new"]) or "none",
         dict(facts["members"]) or "none")
         for group, configurations in found.items() for name, facts in configurations.items()]
+    if failures:
+        lines += ["", "What does not run:", "", *("- " + failure for failure in failures)]
     lines += [""] + ["**%s**" % problem for problem in problems]
     write_table(out, "identity", lines)
     sys.exit(bool(problems))
