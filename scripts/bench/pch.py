@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 MARK = re.compile(r'^# (\d+) "((?:[^"\\]|\\.)*)"((?: \d)*)$')
@@ -255,12 +256,17 @@ def preprocess(clang, unit, *more):
     return ran.stdout.splitlines()
 
 
-def read_source(clang, unit):
-    return Reading(preprocess(clang, unit))
+def read_source(clang, unit, kept):
+    text = preprocess(clang, unit)
+    with open(kept, "w") as out:
+        out.write("\n".join(text))
+    return Reading(text)
 
 
-def check_source(clang, unit, header):
-    return compare_texts(preprocess(clang, unit), preprocess(clang, unit, "-include", header))
+def check_source(clang, unit, kept, header):
+    with open(kept) as text:
+        alone = text.read().split("\n")
+    return compare_texts(alone, preprocess(clang, unit, "-include", header))
 
 
 def header_language(source):
@@ -295,8 +301,10 @@ def plan_command(options):
         units = {unit["file"]: unit for unit in json.load(corpus)}
     os.makedirs(options.out, exist_ok=True)
     pool = concurrent.futures.ProcessPoolExecutor(options.jobs)
+    kept = tempfile.TemporaryDirectory()
+    texts = {file: os.path.join(kept.name, "%d.i" % index) for index, file in enumerate(units)}
     readings = dict(zip(units, pool.map(read_source, [options.clang] * len(units),
-                                        units.values())))
+                                        units.values(), texts.values())))
     read_seconds = time.monotonic() - started
     families = {}
     for file, unit in units.items():
@@ -336,7 +344,8 @@ def plan_command(options):
                 out.writelines("#include <%s>\n" % name(path) for path in group.headers)
             checks = dict(zip(group.sources, pool.map(
                 check_source, [options.clang] * len(group.sources),
-                [units[source] for source in group.sources], [header] * len(group.sources))))
+                [units[source] for source in group.sources],
+                [texts[source] for source in group.sources], [header] * len(group.sources))))
             first = units[group.sources[0]]
             plan["headers"].append({
                 "directory": first["directory"], "file": header,
