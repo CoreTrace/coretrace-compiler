@@ -22,15 +22,19 @@
 #   b8a-cold             headers: at 1 and 2 threads; as its Docker image runs it; with the disk
 #                        cache of the system emptied before each run
 # Every result, the corpora and the machine's description are kept as the job's artifact.
+#
+# On demand with the suite `llvm`: an LLVM 20.1.8 of our own for those campaigns, as
+# apt.llvm.org's but with a profile and ThinLTO (scripts/bench/llvm_pgo.sh). An
+# artifact of the run, not published; `reduced` only tells what the build would need.
 name: Benchmarks
 
 on:
   workflow_dispatch:
     inputs:
       suite:
-        description: 'instrumentation, or compilation: compilations outside instrumentation'
+        description: 'instrumentation; compilation: compilations outside instrumentation; llvm: its build for them'
         type: choice
-        options: [instrumentation, compilation]
+        options: [instrumentation, compilation, llvm]
         default: instrumentation
       campaigns:
         description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang, b7b-lib, b8a-check, b8a, b8a-docker, b8a-cold'
@@ -39,7 +43,7 @@ on:
         description: "compilation: repetitions of each measure, 0 for each campaign's own"
         default: '0'
       reduced:
-        description: 'compilation: one repetition on the first 6 sources of each corpus'
+        description: 'compilation: one repetition on the first 6 sources of each corpus; llvm: a forecast'
         type: boolean
         default: false
   pull_request:
@@ -91,6 +95,81 @@ jobs:
           echo '### Instrumentation time against the accesses and allocations of a function (Linux, LLVM 20)'
           cat instrument_time.md
         } >> "${GITHUB_STEP_SUMMARY}"
+
+  llvm-profile:
+    name: LLVM with a profile, ${{ inputs.reduced && 'forecast' || 'the profile' }}
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'llvm'
+    runs-on: ubuntu-24.04
+    # Ubuntu 24.04 for x86_64, without what the image of the runners adds: other compilers first.
+    container: ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install what builds LLVM, and get its sources
+      run: |
+        scripts/bench/llvm_pgo.sh prepare
+        scripts/bench/llvm_pgo.sh sources /work
+        { lscpu | grep -E '^ *(Model name|CPU\(s\)):'; free -m; df -h /work; } |
+          tee /work/facts/machine.txt
+        python3 -B scripts/bench/test_pgo_train.py
+
+    # One object in 30 of each build, everything that the training compiles with the clang of
+    # apt.llvm.org's packages, and the links of ThinLTO on a small program.
+    - name: Foretell what the build needs
+      if: inputs.reduced
+      run: |
+        recipe=scripts/bench/llvm_pgo.sh
+        "$recipe" configure /work instrumented
+        "$recipe" foretell /work instrumented
+        ninja -C /work/instrumented clang-tablegen-targets intrinsics_gen > /dev/null
+        python3 -I -B scripts/bench/pgo_train.py fetch --sources /work/training-sources
+        ln -s /work/llvm-project /work/training-sources/llvm
+        python3 -I -B scripts/bench/pgo_train.py train --clang /usr/lib/llvm-20/bin/clang \
+          --sources /work/training-sources --llvm-build /work/instrumented \
+          --out /work/training | tee /work/facts/training-by-apt.txt
+        # Counters of a program of the instrumented build, for the options of the optimized one.
+        LLVM_PROFILE_FILE=/work/small/%4m.profraw /work/instrumented/bin/llvm-tblgen --version
+        /usr/lib/llvm-20/bin/llvm-profdata merge -o /work/small.profdata /work/small/*.profraw
+        "$recipe" configure /work optimized /work/small.profdata
+        "$recipe" foretell /work optimized
+        ninja -C /work/optimized bin/llvm-tblgen | tail -3
+        grep -E '^(LLVM_DEFAULT_TARGET_TRIPLE|LLVM_HOST_TRIPLE|CMAKE_CXX_FLAGS)[:=]' \
+          /work/facts/cache-optimized.txt
+        diff /work/optimized/include/llvm/Config/llvm-config.h \
+          /usr/include/llvm-20/llvm/Config/llvm-config.h && echo "the same llvm-config.h"
+        du -sm /work/instrumented /work/optimized
+        df -h /work
+
+    - name: Build a clang that counts what it runs, and train it
+      if: ${{ !inputs.reduced }}
+      run: |
+        scripts/bench/llvm_pgo.sh configure /work instrumented
+        scripts/bench/llvm_pgo.sh build /work instrumented
+        scripts/bench/llvm_pgo.sh train /work
+        sha256sum /work/training/llvm.profdata | tee /work/facts/profile-digest.txt
+
+    - name: Summary
+      if: always()
+      run: |
+        { echo "### LLVM with a profile: instrumented"
+          cat /work/facts/{machine,costs,profile}.txt /work/facts/training.json 2>/dev/null |
+            sed 's/^/    /' || true
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Keep the profile
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-profile
+        path: |
+          /work/facts
+          /work/training
+        retention-days: 90
 
   compilation:
     name: Compilation ${{ matrix.campaign }} (ubuntu-24.04, LLVM 20)
