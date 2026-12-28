@@ -185,6 +185,31 @@ jobs:
           /work/training
         retention-days: 90
 
+  # What the campaigns b9 are tried on before the build is there, and what tells that their checks
+  # find no difference where there is none: the files of apt.llvm.org's packages themselves.
+  llvm-stand-in:
+    name: LLVM with a profile, a stand-in
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'llvm' && inputs.reduced
+    runs-on: ubuntu-24.04
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Take the files of the packages
+      run: |
+        sudo bash scripts/ci/install-llvm-apt.sh 20
+        mkdir -p package/lib package/bin
+        cp -L /usr/lib/llvm-20/lib/libLLVM.so.20.1 /usr/lib/llvm-20/lib/libclang-cpp.so.20.1 \
+          package/lib/
+        cp -L /usr/lib/llvm-20/bin/clang package/bin/clang-20
+
+    - name: Keep them as the build
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-build-1
+        path: package
+        retention-days: 7
+
   llvm-build:
     name: LLVM with a profile, build ${{ matrix.copy }} of 2
     needs: llvm-profile
