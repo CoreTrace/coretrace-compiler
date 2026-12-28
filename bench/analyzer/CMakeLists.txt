@@ -21,3 +21,7 @@ FetchContent_Declare(cc
   GIT_TAG "${CORETRACE_COMPILER_SHA}")
 
 add_subdirectory("${ANALYZER_DIR}" analyzer)
+
+# Loaded next to the analyzer, not linked with it.
+add_library(load_probe MODULE load_probe.c)
+target_link_libraries(load_probe PRIVATE ${CMAKE_DL_LIBS})
