@@ -51,8 +51,8 @@ prepare() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get -o Acquire::https::Verify-Peer=false update
   apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates
-  apt-get install -y --no-install-recommends build-essential dpkg-dev lsb-release cmake \
-    ninja-build python3 curl patch xz-utils zstd time jq \
+  apt-get install -y --no-install-recommends build-essential dpkg-dev autotools-dev lsb-release \
+    cmake ninja-build python3 curl patch xz-utils zstd time jq \
     libedit-dev libffi-dev libxml2-dev zlib1g-dev libzstd-dev libcurl4-openssl-dev libpfm4-dev \
     libncurses-dev
   bash "$HERE/../ci/install-llvm-apt.sh" 20 "clang-20=$PACKAGE" "llvm-20=$PACKAGE" \
@@ -131,6 +131,9 @@ configure() { # <work> instrumented|optimized [<profile>]
       ;;
     *) echo "llvm_pgo: unknown build $kind" >&2; return 2 ;;
   esac
+  # As debhelper does before it configures: this one names the vendor of the default target "pc",
+  # where the one of LLVM says "unknown".
+  cp /usr/share/misc/config.guess "$work/llvm-project/llvm/cmake/"
   rm -rf "${work:?}/$kind"
   measured "$work" "configure-$kind" \
     cmake -S "$work/llvm-project/llvm" -B "$work/$kind" -G Ninja "${options[@]}"
