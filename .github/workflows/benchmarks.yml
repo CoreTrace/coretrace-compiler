@@ -676,7 +676,7 @@ jobs:
           [[ "$build" == coretrace ]] && libraries=/work/llvm/coretrace/lib
           LD_LIBRARY_PATH=$libraries "$tree/bin/opt" --version | grep 'LLVM version'
           start=$(date +%s)
-          LD_LIBRARY_PATH=$libraries "$tree/bin/llvm-lit" -q "${limit[@]}" \
+          LD_LIBRARY_PATH=$libraries "$tree/bin/llvm-lit" -q --order=lexical "${limit[@]}" \
             --output "/work/$build.json" "${suites[@]}" > "/work/out/tests-$build.log" 2>&1 || true
           jq -r '.tests[] | [.name, .code] | @tsv' "/work/$build.json" | sort \
             > "/work/out/tests-$build.txt"
