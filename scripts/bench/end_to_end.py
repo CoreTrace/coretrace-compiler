@@ -143,9 +143,9 @@ def planner(command, directory, corpus, resource_dir, plan, *more):
             "--out", plan, *more]
 
 
-def header_maker(directory, plan, result, threads):
+def header_maker(directory, plan, result, threads, kind=PLAN):
     return [os.path.join(directory, "compile_bench"), "headers", "--pch",
-            os.path.join(plan, PLAN + ".json"), "--tmp", os.path.join(plan, PLAN), "--out", result,
+            os.path.join(plan, kind + ".json"), "--tmp", os.path.join(plan, kind), "--out", result,
             "--jobs", str(threads)]
 
 
