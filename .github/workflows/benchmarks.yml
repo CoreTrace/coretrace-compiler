@@ -392,8 +392,10 @@ jobs:
         }
         same=(--argument=--target=x86_64-pc-linux-gnu --argument=-fPIE)
         corpus plain
-        corpus analyzer "${same[@]}"
-        # What the analyzer gives every command with --compdb-fast.
+        # The analyzer's command line adds -O0 and --ct-optnone to every command, whatever its -O
+        # level. The precompiled headers need the former; the latter spares system headers.
+        corpus analyzer "${same[@]}" --argument=-O0
+        # What it gives every command with --compdb-fast.
         corpus docker "${same[@]}" --argument=-O0 --argument=-gline-tables-only \
           --argument=-fno-sanitize=all
         if [[ "$REDUCED" == true && "$CAMPAIGN" == b8a ]]; then

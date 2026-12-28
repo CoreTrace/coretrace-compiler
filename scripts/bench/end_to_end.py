@@ -15,7 +15,9 @@ before it, and each step is a process timed on its own, on as many threads as th
 
   plan      pch.py plan: reads the sources, forms the groups, checks the text behind each header
   headers   compile_bench headers: compilerlib makes the precompiled headers
-  analysis  the analyzer, on the compile database where each source takes its header
+  analysis  the analyzer, on the compile database where each source takes its header. It adds
+            options to each command, -O0 among them: the corpus has those that a precompiled
+            header must share with its sources
   verify    pch.py verify: what a kept plan needs before it serves again
 
 "nothing kept" adds plan, headers and analysis; "headers kept" adds verify and analysis. No cache
