@@ -14,11 +14,13 @@
 #                        without timing it; then what they save
 #   b7b-clang, b7b-lib   builds of LLVM 20.1.8 by apt.llvm.org, AlmaLinux, Fedora and the LLVM
 #                        project: their clang, and compilerlib linked with each
-#   b8a-check, b8a       coretrace-stack-analyzer itself, as it is but for the version of
+#   b8a-check            coretrace-stack-analyzer itself, as it is but for the version of
 #                        compilerlib, v0.14.0: on apt.llvm.org's LLVM and on Fedora's, without and
-#                        with precompiled headers. What it reads and reports in each
-#                        configuration, without timing it; then its times, from its command to its
-#                        report, with what makes the headers
+#                        with precompiled headers. What it reads and reports in each of these four
+#                        configurations, without timing it
+#   b8a, b8a-docker,     its times in the four, from its command to its report, with what makes the
+#   b8a-cold             headers: at 1 and 2 threads; as its Docker image runs it; with the disk
+#                        cache of the system emptied before each run
 # Every result, the corpora and the machine's description are kept as the job's artifact.
 name: Benchmarks
 
@@ -31,7 +33,7 @@ on:
         options: [instrumentation, compilation]
         default: instrumentation
       campaigns:
-        description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang, b7b-lib, b8a-check, b8a'
+        description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang, b7b-lib, b8a-check, b8a, b8a-docker, b8a-cold'
         default: '["b0", "b1", "b2", "b3", "b4", "b5"]'
       repetitions:
         description: "compilation: repetitions of each measure, 0 for each campaign's own"
@@ -398,7 +400,7 @@ jobs:
         # What it gives every command with --compdb-fast.
         corpus docker "${same[@]}" --argument=-O0 --argument=-gline-tables-only \
           --argument=-fno-sanitize=all
-        if [[ "$REDUCED" == true && "$CAMPAIGN" == b8a ]]; then
+        if [[ "$REDUCED" == true && "$CAMPAIGN" != b8a-check ]]; then
           for name in analyzer docker; do
             jq '.[:6]' "/work/corpus/$name.json" > /work/first-sources.json
             mv /work/first-sources.json "/work/corpus/$name.json"
@@ -442,29 +444,30 @@ jobs:
           cmp /work/plain.json /work/measured.json
         done | tee /work/out/cost-of-the-measure.txt
 
-    # On one machine, one after the other: the commands as they are, those of the Docker image,
-    # then the first ones with the disk cache emptied before each run.
+    # The four configurations take turns on one machine. The reports are the same in all of them,
+    # or the step fails; the next ones keep the results all the same.
     - name: Time the analyzer from its command to its report
-      if: matrix.campaign == 'b8a'
-      timeout-minutes: 330
+      if: startsWith(matrix.campaign, 'b8a') && matrix.campaign != 'b8a-check'
+      timeout-minutes: 325
       run: |
         read -ra options < /work/analyzer-options.txt
-        measure() { # <name> <corpus> <threads> <repetitions> <minutes> <option>...
-          local repetitions=$4
-          [[ "$REPETITIONS" != 0 ]] && repetitions=$REPETITIONS
-          [[ "$REDUCED" == true ]] && repetitions=1
-          scripts/bench/limited.sh python3 -B scripts/bench/end_to_end.py run \
-            --out "/work/out/b8a/$1" --corpus "/work/corpus/$2.json" --threads "$3" \
-            --reps "$repetitions" --deadline-min "$5" \
-            --build apt=/work/programs/apt --build fedora=/work/programs/fedora \
-            --resource-dir /usr/lib/llvm-20/lib/clang/20 "${@:6}" | tee "/work/out/run-$1.log"
-        }
-        status=0
-        measure commands analyzer 1,2 8 190 -- "${options[@]}" || status=1
-        measure docker docker 2 8 60 -- "${options[@]}" --compdb-fast || status=1
-        measure cold analyzer 2 4 60 --cold 'sudo sh -c "sync; echo 3 > /proc/sys/vm/drop_caches"' \
-          -- "${options[@]}" || status=1
-        exit "$status"
+        corpus=analyzer
+        # Each of the configurations is once at each place, or twice.
+        repetitions=8
+        measure=(--threads 2)
+        case "$CAMPAIGN" in
+          b8a) measure=(--threads 1,2) ;;
+          b8a-docker) corpus=docker; options+=(--compdb-fast) ;;
+          b8a-cold) measure+=(--cold 'sudo sh -c "sync; echo 3 > /proc/sys/vm/drop_caches"') ;;
+        esac
+        [[ "$REPETITIONS" != 0 ]] && repetitions=$REPETITIONS
+        [[ "$REDUCED" == true ]] && repetitions=1
+        scripts/bench/limited.sh python3 -B scripts/bench/end_to_end.py run \
+          --out "/work/out/$CAMPAIGN" --corpus "/work/corpus/$corpus.json" "${measure[@]}" \
+          --reps "$repetitions" --deadline-min 310 \
+          --build apt=/work/programs/apt --build fedora=/work/programs/fedora \
+          --resource-dir /usr/lib/llvm-20/lib/clang/20 -- "${options[@]}" |
+          tee "/work/out/run-$CAMPAIGN.log"
 
     # The configurations rotate from one repetition to the next. Past the deadline, no run
     # starts. The step fails when the results are not whole; the next ones keep them all the same.
@@ -507,7 +510,7 @@ jobs:
           cat /work/out/{pch-plan,llvm-builds}.txt 2>/dev/null | sed 's/^/    /' || true
           sed 's/^/    /' /work/out/cost-of-the-measure.txt 2>/dev/null || true
           for table in check/{traps,costs,check,analyses} builds identity/identity \
-            b8a/{commands,docker,cold}/report; do
+            b8a{,-docker,-cold}/report; do
             if [[ -f "/work/out/$table.md" ]]; then
               printf '\n#### %s\n\n' "$table"
               cat "/work/out/$table.md"
