@@ -149,6 +149,20 @@ class Campaign(unittest.TestCase):
                 self.assertIn(problem, (self.root / "out" / "report.md").read_text())
                 self.assertEqual(len(self.metas()), 4)
 
+    def test_builds_alone_are_each_compared_with_those_before(self):
+        ran = self.run_campaign("--reps", "2", "--threads", "2", "--no-headers",
+                                "--build=again=%s" % (self.root / "new"))
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        self.assertEqual(sorted(self.metas()), [
+            (name, 2, rep) for name in ("again", "apt", "new") for rep in (0, 1)])
+        text = (self.root / "out" / "report.md").read_text()
+        self.assertIn("Against apt, in pairs:\n\n| measure | new | again |", text)
+        self.assertIn("Against new, in pairs:\n\n| measure | again |", text)
+        self.assertNotIn("Both together", text)
+        self.assertNotIn("headers", text)
+        self.assertNotIn("nothing kept", text)
+        self.assertIn("| the analyzer (s) |", text)
+
     def test_a_campaign_cut_short_fails(self):
         ran = self.run_campaign("--reps", "1", "--deadline-min", "0")
         self.assertEqual(ran.returncode, 1, ran.stdout)

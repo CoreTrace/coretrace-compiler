@@ -4,7 +4,7 @@
 
   end_to_end.py run --corpus FILE --build NAME=DIR [--build ...] --resource-dir DIR --out DIR
                     [--threads N,...] [--reps N] [--deadline-min M] [--cold COMMAND]
-                    [-- ARGUMENT OF THE ANALYZER...]
+                    [--no-headers] [-- ARGUMENT OF THE ANALYZER...]
   end_to_end.py report --out DIR
 
 Each build is a directory with stack_usage_analyzer, compile_bench, clang and load_probe.so, all
@@ -23,7 +23,8 @@ before it, and each step is a process timed on its own, on as many threads as th
 "nothing kept" adds plan, headers and analysis; "headers kept" adds verify and analysis. No cache
 of the analyzer is used, and each run has a temporary directory of its own. The files are in the
 disk cache of the system, unless --cold gives the command that empties it: it then runs before
-each of these two sums, and the analyzer runs once for each.
+each of these two sums, and the analyzer runs once for each. With --no-headers, for the campaigns
+b9, only the builds are compared, each with those before it.
 
 The configurations rotate from one repetition to the next. The command fails if the results are
 not whole, and keeps them: a run missing, a step that failed, a source compiled twice, or two
@@ -63,6 +64,8 @@ MEASURES = [("nothing kept", "nothing kept (s)", 2), ("headers kept", "headers k
             ("heap_loaded", "heap in use once loaded (MiB)", 0),
             ("anon_loaded", "RssAnon once loaded (MiB)", 0),
             ("anon_trimmed", "RssAnon kept for the analysis (MiB)", 0)]
+# Those that say nothing without precompiled headers.
+OF_HEADERS = ("nothing kept", "headers kept", "plan", "headers", "verify", "cpu kept")
 
 
 # ---- Statistics -----------------------------------------------------------------------------
@@ -104,10 +107,11 @@ def paired(runs, reference, key):
 
 # ---- Runs -----------------------------------------------------------------------------------
 
-def configurations(builds, threads):
+def configurations(spec):
     """(name, build, whether it takes precompiled headers, threads)"""
+    ways = (False, True) if spec.get("headers", True) else (False,)
     return [(name + (", headers" if headers else ""), name, headers, count)
-            for count in threads for headers in (False, True) for name in builds]
+            for count in spec["threads"] for headers in ways for name in spec["builds"]]
 
 
 def threads_named(count):
@@ -207,12 +211,12 @@ def run_command(options):
     os.makedirs(options.out)
     builds = {name: os.path.abspath(path)
               for name, path in (build.split("=", 1) for build in options.build)}
-    threads = [int(count) for count in options.threads.split(",")]
     sources = [unit["file"] for unit in json.loads(Path(options.corpus).read_text())]
-    Path(options.out, "campaign.json").write_text(json.dumps(
-        {"builds": list(builds), "threads": threads, "reps": options.reps, "sources": sources,
-         "cold": bool(options.cold), "arguments": options.arguments}, indent=1))
-    configs = configurations(builds, threads)
+    spec = {"builds": list(builds), "threads": list(map(int, options.threads.split(","))),
+            "headers": options.headers, "reps": options.reps, "sources": sources,
+            "cold": bool(options.cold), "arguments": options.arguments}
+    Path(options.out, "campaign.json").write_text(json.dumps(spec, indent=1))
+    configs = configurations(spec)
     deadline = time.monotonic() + options.deadline_min * 60
     for rep in range(options.reps):
         for name, build, headers, count in rotated(configs, rep):
@@ -304,7 +308,7 @@ def problems(out):
     runs = {(meta["config"], meta["threads"], meta["rep"]): (rundir, meta)
             for rundir, meta in runs_of(out)}
     found, reports, plans = [], {}, {}
-    for name, _, _, threads in configurations(spec["builds"], spec["threads"]):
+    for name, _, _, threads in configurations(spec):
         for rep in range(spec["reps"]):
             run = "%s, %s, repetition %d" % (name, threads_named(threads), rep)
             if (name, threads, rep) not in runs:
@@ -346,26 +350,38 @@ def write_report(out):
         ""]
     builds = spec["builds"]
     for threads in spec["threads"]:
-        names = [name for name, _, _, count in configurations(builds, spec["threads"])
+        names = [name for name, _, _, count in configurations(spec)
                  if count == threads and (name, count) in runs]
         lines += ["#### " + threads_named(threads), ""]
+        measures = MEASURES if spec.get("headers", True) else [
+            (key, column.replace(", nothing kept", ""), digits)
+            for key, column, digits in MEASURES if key not in OF_HEADERS]
         table(lines, ["measure", *names], [
             [column, *(cell(summary([run.get(key) for run in runs[name, threads]]), digits=digits)
-                       for name in names)] for key, column, digits in MEASURES])
-        for against in [builds[0]] + [name for build in builds[1:] for name in
-                                      (build, builds[0] + ", headers")]:
-            others = names if against == builds[0] else [
-                name for name in names if name == builds[-1] + ", headers"]
-            others = [name for name in others if name != against]
+                       for name in names)] for key, column, digits in measures])
+        for against, others in comparisons(spec, names):
             if (against, threads) not in runs or not others:
                 continue
             lines += ["Against %s, in pairs:" % against, ""]
             table(lines, ["measure", *others], [
                 [column, *(paired(runs[name, threads], runs[against, threads], key)
-                           for name in others)] for key, column, _ in MEASURES])
-        lines += phases_table(runs, names, threads) + together(runs, builds, threads)
+                           for name in others)] for key, column, _ in measures])
+        lines += phases_table(runs, names, threads)
+        if spec.get("headers", True):
+            lines += together(runs, builds, threads)
     Path(out, "report.md").write_text("\n".join(lines) + "\n")
     return found
+
+
+def comparisons(spec, names):
+    """(a configuration, those compared with it)"""
+    if not spec.get("headers", True):
+        return [(name, names[place + 1:]) for place, name in enumerate(names)]
+    builds = spec["builds"]
+    last = builds[-1] + ", headers"
+    return [(builds[0], [name for name in names if name != builds[0]])] + [
+        (name, [other for other in names if other == last != name])
+        for build in builds[1:] for name in (build, builds[0] + ", headers")]
 
 
 def phases_table(runs, names, threads):
@@ -417,6 +433,7 @@ def main():
     run.add_argument("--reps", type=int, default=8)
     run.add_argument("--deadline-min", type=float, default=300)
     run.add_argument("--cold", default="")
+    run.add_argument("--no-headers", dest="headers", action="store_false")
     run.add_argument("arguments", nargs="*", help="after --, the options of the analyzer")
     report = commands.add_parser("report")
     report.add_argument("--out", required=True)
