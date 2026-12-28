@@ -58,7 +58,7 @@ on:
         type: boolean
         default: false
       llvm_run:
-        description: 'compilation: for b9, the run of the suite llvm whose build is measured'
+        description: 'compilation: for b9, the run of the suite llvm whose build is measured; llvm: a run whose profile serves again'
         default: ''
   pull_request:
     branches: [ main ]
@@ -112,7 +112,7 @@ jobs:
 
   llvm-profile:
     name: LLVM with a profile, ${{ inputs.reduced && 'forecast' || 'the profile' }}
-    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'llvm'
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'llvm' && (inputs.reduced || inputs.llvm_run == '')
     runs-on: ubuntu-24.04
     # Ubuntu 24.04 for x86_64, without what the image of the runners adds: other compilers first.
     container: ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
@@ -154,8 +154,9 @@ jobs:
         ninja -C /work/optimized bin/llvm-tblgen | tail -3
         grep -E '^(LLVM_DEFAULT_TARGET_TRIPLE|LLVM_HOST_TRIPLE|CMAKE_CXX_FLAGS)[:=]' \
           /work/facts/cache-optimized.txt
+        # What a program sees of the options, the default target first.
         diff /work/optimized/include/llvm/Config/llvm-config.h \
-          /usr/include/llvm-20/llvm/Config/llvm-config.h && echo "the same llvm-config.h"
+          /usr/include/llvm-20/llvm/Config/llvm-config.h
         du -sm /work/instrumented /work/optimized
         df -h /work
 
@@ -213,7 +214,7 @@ jobs:
   llvm-build:
     name: LLVM with a profile, build ${{ matrix.copy }} of 2
     needs: llvm-profile
-    if: ${{ !inputs.reduced }}
+    if: ${{ !cancelled() && inputs.suite == 'llvm' && !inputs.reduced && (needs.llvm-profile.result == 'success' || inputs.llvm_run != '') }}
     runs-on: ubuntu-24.04
     container: ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
     timeout-minutes: 350
@@ -240,6 +241,8 @@ jobs:
       with:
         name: llvm-profile
         path: /work/profile
+        run-id: ${{ inputs.llvm_run || github.run_id }}
+        github-token: ${{ github.token }}
 
     - name: Build
       run: |
