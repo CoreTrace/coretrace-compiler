@@ -231,6 +231,26 @@ class Campaign(unittest.TestCase):
                                                                 ("2", "2 threads"))})
         self.assertEqual(len(self.reported_rows("compilerlib on fedora, 1 thread")), 2)
 
+    def test_b9_measures_the_same_ways_as_b7b(self):
+        benches = [("apt", "/apt"), ("coretrace", "/coretrace")]
+        self.assertEqual(compilation.campaign_configs("b9-consumers", benches),
+                         compilation.campaign_configs("b7b-lib", benches))
+        self.assertEqual(compilation.MEASURES["b9-consumers"], compilation.MEASURES["b7b-lib"])
+
+    def test_the_corpus_of_catch2_is_the_sources_of_its_library(self):
+        root = self.directory / "catch2"
+        root.mkdir()
+        (root / "compile_commands.json").write_text(json.dumps(
+            [{"directory": str(root), "file": str(root / file),
+              "command": "clang++ -Isrc -std=c++14 -o x.o -c " + str(root / file)}
+             for file in ("src/catch2/b.cpp", "src/catch2/a.cpp", "examples/c.cpp")]))
+        subprocess.run([sys.executable, "-B", compilation.__file__, "corpus", "catch2", "--root",
+                        str(root), "--build", str(root), "--out", str(root / "corpus.json")],
+                       check=True, stdout=subprocess.DEVNULL)
+        self.assertEqual(json.loads((root / "corpus.json").read_text()), [
+            {"directory": str(root), "file": str(root / "src" / "catch2" / name),
+             "arguments": ["-Isrc", "-std=c++14", "-c"]} for name in ("a.cpp", "b.cpp")])
+
     def test_a_corpus_gives_every_source_the_arguments_added_to_it(self):
         (self.directory / "a.c").write_text("")
         (self.directory / "b.c").write_text("")

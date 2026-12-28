@@ -3,7 +3,7 @@
 """Measures compilerlib's compilations outside instrumentation, with bench/compilation's program.
 
   compilation.py corpus lua|sqlite --src DIR --out FILE [--argument=ARG ...]
-  compilation.py corpus analyzer --root DIR --build DIR --out FILE [--argument=ARG ...]
+  compilation.py corpus analyzer|catch2 --root DIR --build DIR --out FILE [--argument=ARG ...]
   compilation.py run --campaign NAME --out DIR --bench NAME=PATH [--bench ...]
                      [--corpus NAME=FILE ...] [--reps N] [--iterations N] [--limit N]
                      [--deadline-min M] [--pch DIR] [--clang NAME=PATH ...]
@@ -12,7 +12,8 @@
 A corpus is a compile database of absolute directories and files, with the arguments
 coretrace-stack-analyzer keeps of each command: no compiler, output, dependency file or source.
 lua: the sources of Lua with the options of its makefile; sqlite: the amalgamation, -O2;
-analyzer: the analyzer's own sources, as its build directory compiles them. Each --argument is
+analyzer: the analyzer's own sources, as its build directory compiles them; catch2: likewise
+those of Catch2's library, a C++ project that has nothing to do with LLVM. Each --argument is
 added to every command, as the target and the code model that builds of Clang choose differently.
 The first --bench is the reference; each campaign writes its runs under DIR/<campaign>:
 
@@ -37,6 +38,7 @@ The first --bench is the reference; each campaign writes its runs under DIR/<cam
   b7b-clang  builds of one version of LLVM, one process per source, 1 and 2 at a time: the clang
       of each --clang on the same -cc1 jobs
   b7b-lib  the same builds under compilerlib, at 1 and 2 threads: one --bench linked with each
+  b9-consumers  the same again, for our own build of LLVM (scripts/bench/llvm_pgo.sh)
 
 The configurations rotate from one repetition to the next. Past the deadline, no run starts.
 Except for b1, the command then fails if the results are not whole, and keeps them: a run or a
@@ -64,7 +66,7 @@ from pathlib import Path
 MODES = ["file", "bitcode", "module"]
 # b6: as many as its configurations, so that each runs once at each place of the rotation.
 DEFAULT_REPS = {"b0": 6, "b1": 6, "b2": 6, "b3": 3, "b4": 6, "b5": 3, "b6": 10, "b7a": 10,
-                "b7b-clang": 10, "b7b-lib": 8}
+                "b7b-clang": 10, "b7b-lib": 8, "b9-consumers": 8}
 FIXED_KINDS = ["driver", "cc1", "compile-file", "compile-bitcode", "compile-module",
                "spawn-true", "spawn-cc1", "spawn-driver"]
 ONE_SHOT_KINDS = ["compile-file", "compile-bitcode", "compile-module", "spawn-driver"]
@@ -221,7 +223,7 @@ def campaign_configs(campaign, benches, clangs=()):
     if campaign == "b7b-clang":
         return at_threads([("clang of " + name, reference, ["--mode", "process", "--clang", path])
                            for name, path in clangs])
-    if campaign == "b7b-lib":
+    if campaign in ("b7b-lib", "b9-consumers"):
         return at_threads([("compilerlib on " + name, path, ["--mode", "file"])
                            for name, path in benches])
     raise SystemExit("unknown campaign " + campaign)
@@ -511,6 +513,7 @@ MEASURES = {
     "b7b-clang": [LOAD, CPU, *KERNEL, ("process", "largest process (MiB)", 1, 0)],
     "b7b-lib": [LOAD, CPU, *KERNEL, *MEMORY],
 }
+MEASURES["b9-consumers"] = MEASURES["b7b-lib"]
 
 
 def summary(values):
@@ -938,7 +941,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     corpus = commands.add_parser("corpus")
-    corpus.add_argument("name", choices=["lua", "sqlite", "analyzer"])
+    corpus.add_argument("name", choices=["lua", "sqlite", "analyzer", "catch2"])
     corpus.add_argument("--src")
     corpus.add_argument("--root")
     corpus.add_argument("--build")
