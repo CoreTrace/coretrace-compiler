@@ -24,8 +24,9 @@
 # Every result, the corpora and the machine's description are kept as the job's artifact.
 #
 # On demand with the suite `llvm`: an LLVM 20.1.8 of our own for those campaigns, as
-# apt.llvm.org's but with a profile and ThinLTO (scripts/bench/llvm_pgo.sh). An
-# artifact of the run, not published; `reduced` only tells what the build would need.
+# apt.llvm.org's but with a profile and ThinLTO (scripts/bench/llvm_pgo.sh). It is built twice from
+# one profile, on two machines, which should give the same files. An artifact of the run, not
+# published; `reduced` only tells what the build would need.
 name: Benchmarks
 
 on:
@@ -169,6 +170,60 @@ jobs:
         path: |
           /work/facts
           /work/training
+        retention-days: 90
+
+  llvm-build:
+    name: LLVM with a profile, build ${{ matrix.copy }} of 2
+    needs: llvm-profile
+    if: ${{ !inputs.reduced }}
+    runs-on: ubuntu-24.04
+    container: ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2]
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install what builds LLVM, and get its sources
+      run: |
+        scripts/bench/llvm_pgo.sh prepare
+        scripts/bench/llvm_pgo.sh sources /work
+        { lscpu | grep -E '^ *(Model name|CPU\(s\)):'; free -m; df -h /work; } |
+          tee /work/facts/machine.txt
+
+    - name: Get the profile
+      uses: actions/download-artifact@v4
+      with:
+        name: llvm-profile
+        path: /work/profile
+
+    - name: Build
+      run: |
+        (cd /work/profile && sed 's|/work/|./|' facts/profile-digest.txt | sha256sum -c -)
+        scripts/bench/llvm_pgo.sh configure /work optimized /work/profile/training/llvm.profdata
+        scripts/bench/llvm_pgo.sh build /work optimized
+        scripts/bench/llvm_pgo.sh package /work /work/package
+
+    - name: Summary
+      if: always()
+      run: |
+        { echo "### LLVM with a profile: build ${{ matrix.copy }}"
+          cat /work/facts/{machine,costs,package}.txt 2>/dev/null | sed 's/^/    /' || true
+        } >> "$GITHUB_STEP_SUMMARY"
+        [[ -d /work/package ]] || { mkdir /work/package; cp -r /work/facts /work/package/; }
+
+    - name: Keep the build
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-build-${{ matrix.copy }}
+        path: /work/package
         retention-days: 90
 
   compilation:
