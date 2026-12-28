@@ -28,6 +28,9 @@
 #   b9, b9-docker,       the analyzer's times at 2 threads on apt.llvm.org's, on Fedora's, once
 #   b9-consumers         more on Fedora's, for the noise, and on ours; as its Docker image runs it;
 #                        and compilerlib's on projects that have nothing to do with it
+#                        Decided before any measure: ours is as fast as Fedora's if the interval of
+#                        their difference holds 0, is below it, or starts within what separates the
+#                        two runs of Fedora's; its peak must stay under 5 % above apt.llvm.org's
 # Every result, the corpora and the machine's description are kept as the job's artifact.
 #
 # On demand with the suite `llvm`: an LLVM 20.1.8 of our own for those campaigns, as
