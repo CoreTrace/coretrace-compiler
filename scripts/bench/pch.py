@@ -31,6 +31,7 @@ import argparse
 import collections
 import concurrent.futures
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -54,24 +55,26 @@ Group = collections.namedtuple("Group", "sources headers")
 
 def events(preprocessed):
     """What clang -E writes, in order: ("enter", file, from the system), ("leave", file) and
-    ("text", file, line of text)."""
+    ("text", file, lines of text)."""
     stack = []
-    for raw in preprocessed:
-        mark = MARK.match(raw)
-        if mark:
-            name, flags = mark[2], mark[3].split()
-            if not stack:
-                stack.append(name)
-            elif "1" in flags:
-                stack.append(name)
-                if not name.startswith("<"):
-                    yield "enter", os.path.normpath(name), "3" in flags
-            elif "2" in flags:
-                left = stack.pop()
-                if not left.startswith("<"):
-                    yield "leave", os.path.normpath(left)
-        elif raw.strip():
-            yield "text", os.path.normpath(stack[-1]), raw.strip()
+    marks = [(at, mark) for at, raw in enumerate(preprocessed)
+             if raw.startswith("# ") and (mark := MARK.match(raw))]
+    ends = [at for at, _ in marks[1:]] + [len(preprocessed)]
+    for (at, mark), following in zip(marks, ends):
+        name, flags = mark[2], mark[3].split()
+        if not stack:
+            stack.append(name)
+        elif "1" in flags:
+            stack.append(name)
+            if not name.startswith("<"):
+                yield "enter", os.path.normpath(name), "3" in flags
+        elif "2" in flags:
+            left = stack.pop()
+            if not left.startswith("<"):
+                yield "leave", os.path.normpath(left)
+        lines = list(filter(None, map(str.strip, preprocessed[at + 1:following])))
+        if lines:
+            yield "text", os.path.normpath(stack[-1]), lines
 
 
 class Reading:
@@ -84,7 +87,7 @@ class Reading:
         self.includer = {}
         self.system = set()
         self.stops = []
-        digest, total, texts = hashlib.sha256(), 0, {}
+        digest, total, texts, last = hashlib.sha256(), 0, {}, None
         # The source, then the files open in it: the name, whether it gave text itself, and the
         # headers that stand for what was read in it so far.
         files = [[None, False, []]]
@@ -102,18 +105,23 @@ class Reading:
                                        digest.hexdigest()))
             else:
                 files[-1][1] = True
-                line = "%s:%s\n" % (name, rest[0])
-                digest.update(line.encode())
-                texts.setdefault(name, hashlib.sha256()).update(line.encode())
-                self.sizes[name] += len(rest[0])
-                total += len(rest[0])
+                text = ("\n".join(rest[0]) + "\n").encode()
+                if name != last:
+                    digest.update(b"\0%s\0" % name.encode())
+                    last = name
+                digest.update(text)
+                texts.setdefault(name, hashlib.sha256()).update(text)
+                size = sum(map(len, rest[0]))
+                self.sizes[name] += size
+                total += size
         self.texts = {name: text.hexdigest() for name, text in texts.items()}
 
 
 def compare_texts(alone, after):
     """How the text of a source changes behind a precompiled header, from both preprocessed."""
-    before, later = ([(name, rest[0]) for kind, name, *rest in events(preprocessed)
-                      if kind == "text"] for preprocessed in (alone, after))
+    before, later = ([pair for kind, name, *rest in events(preprocessed) if kind == "text"
+                      for pair in zip(itertools.repeat(name), rest[0])]
+                     for preprocessed in (alone, after))
     texts = [collections.Counter(text for _, text in lines) for lines in (before, later)]
     removed = sum((texts[0] - texts[1]).values())
     added = sum((texts[1] - texts[0]).values())
