@@ -227,10 +227,11 @@ def campaign_configs(campaign, benches, clangs=()):
     raise SystemExit("unknown campaign " + campaign)
 
 
-def run_process(command, rundir, env_tmp, check=True):
-    """Runs command with its own temporary directory; returns wall seconds, peak RSS and exit
-    code. An error ends the campaign, unless check is False."""
-    env = dict(os.environ, TMPDIR=env_tmp + "/")
+def run_process(command, rundir, env_tmp, check=True, more_env=None):
+    """Runs command with its own temporary directory; returns when it started, wall and CPU
+    seconds, peak RSS, page faults and exit code, those of its own processes included. An error
+    ends the campaign, unless check is False."""
+    env = dict(os.environ, TMPDIR=env_tmp + "/", **(more_env or {}))
     with open(os.path.join(rundir, "stdout.txt"), "wb") as out, \
             open(os.path.join(rundir, "stderr.txt"), "wb") as err:
         start = time.monotonic()
@@ -241,7 +242,8 @@ def run_process(command, rundir, env_tmp, check=True):
     if check and code != 0:
         tail = open(os.path.join(rundir, "stderr.txt"), errors="replace").read()[-2000:]
         raise SystemExit("%s exited with %d:\n%s" % (command[:2], code, tail))
-    return {"wall": wall, "maxrss_kib": usage.ru_maxrss, "exit": code}
+    return {"start": start, "wall": wall, "user": usage.ru_utime, "system": usage.ru_stime,
+            "minor_faults": usage.ru_minflt, "maxrss_kib": usage.ru_maxrss, "exit": code}
 
 
 def fresh_dir(path):
