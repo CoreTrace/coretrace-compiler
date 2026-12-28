@@ -50,13 +50,13 @@ PROJECTS = [
     ("abseil", GITHUB + "abseil/abseil-cpp/releases/download/20250512.1/"
      "abseil-cpp-20250512.1.tar.gz",
      "9b7a064305e9fd94d124ffa6cc358592eb42b5da588fb4e07d09254aa40086db",
-     ["-std=c++17", "-I."], ["absl/*.cc"], "test|benchmark|mock"),
+     ["-std=c++17", "-I."], ["absl/*.cc"], "test|benchmark|mock|status_matchers"),
     # Its tests, for the templates: each reads GoogleTest, which comes with them.
     ("fmt", GITHUB + "fmtlib/fmt/archive/refs/tags/11.2.0.tar.gz",
      "bc23066d87ab3168f27cef3e97d545fa63314f5c79df5ea444d41d56f962c6af",
      ["-std=c++20", "-Iinclude", "-Itest", "-Itest/gtest", "-DFMT_HAVE_STRPTIME"],
      ["src/format.cc", "src/os.cc", "test/*-test.cc", "test/gtest/*.cc"],
-     "module-test|format-impl-test|posix-mock|/fuzzing/|enforce-checks|-test/"),
+     "module-test|format-impl-test|header-only|posix-mock|/fuzzing/|enforce-checks|-test/"),
     ("llvm", "", "",
      ["-std=c++17", "-fno-exceptions", "-Illvm/include", "-Iclang/include",
       "-I%s/include" % BUILD, "-I%s/tools/clang/include" % BUILD, "-D_GNU_SOURCE"],
