@@ -8,12 +8,17 @@
 # On demand with the suite `compilation`: compilerlib's compilations outside instrumentation,
 # measured with bench/compilation and scripts/bench/compilation.py, one campaign per job, in a
 # cgroup of 4 CPUs and 6 GiB. v0.14.0 is the reference; campaign b0 also measures another build
-# of it, for the noise, and v0.13.0. Two studies follow the campaigns:
+# of it, for the noise, and v0.13.0. Three studies follow the campaigns:
 #   b7a-check, b7a       precompiled headers that the sources share: what they change in the text,
 #                        the code, the debug information and the diagnostics, for every source and
 #                        without timing it; then what they save
 #   b7b-clang, b7b-lib   builds of LLVM 20.1.8 by apt.llvm.org, AlmaLinux, Fedora and the LLVM
 #                        project: their clang, and compilerlib linked with each
+#   b8a-check, b8a       coretrace-stack-analyzer itself, as it is but for the version of
+#                        compilerlib, v0.14.0: on apt.llvm.org's LLVM and on Fedora's, without and
+#                        with precompiled headers. What it reads and reports in each
+#                        configuration, without timing it; then its times, from its command to its
+#                        report, with what makes the headers
 # Every result, the corpora and the machine's description are kept as the job's artifact.
 name: Benchmarks
 
@@ -26,7 +31,7 @@ on:
         options: [instrumentation, compilation]
         default: instrumentation
       campaigns:
-        description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang, b7b-lib'
+        description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang, b7b-lib, b8a-check, b8a'
         default: '["b0", "b1", "b2", "b3", "b4", "b5"]'
       repetitions:
         description: "compilation: repetitions of each measure, 0 for each campaign's own"
@@ -129,6 +134,7 @@ jobs:
           sudo apt-get install -y libarchive-tools patchelf xz-utils
           packages+=(lld-20 libpolly-20-dev)
         fi
+        [[ "$CAMPAIGN" == b8a* ]] && sudo apt-get install -y libarchive-tools patchelf xz-utils
         [[ "$CAMPAIGN" == b7a-check ]] && packages+=(clang-tools-20)
         sudo bash scripts/ci/install-llvm-apt.sh 20 "${packages[@]}"
 
@@ -150,7 +156,7 @@ jobs:
         done
         echo "$versions" > /work/versions.txt
         case "$CAMPAIGN" in
-          b1) corpora= ;;
+          b1 | b8a*) corpora= ;;
           b4) corpora="lua analyzer" ;;
           b6 | b7a*) corpora=analyzer ;;
           *) corpora="lua sqlite analyzer" ;;
@@ -265,12 +271,16 @@ jobs:
           --out /work/out/check
 
     - name: Unpack the other builds of LLVM 20.1.8
-      if: startsWith(matrix.campaign, 'b7b')
+      if: startsWith(matrix.campaign, 'b7b') || startsWith(matrix.campaign, 'b8a')
       run: |
         mkdir -p /work/llvm
         ln -s /usr/lib/llvm-20 /work/llvm/apt
-        builds="almalinux fedora llvm.org"
-        [[ "$CAMPAIGN" == b7b-lib ]] && builds="apt-static $builds"
+        case "$CAMPAIGN" in
+          b7b-lib) builds="apt-static almalinux fedora llvm.org" ;;
+          b8a*) builds=fedora ;;
+          *) builds="almalinux fedora llvm.org" ;;
+        esac
+        echo "$builds" > /work/other-builds.txt
         # shellcheck disable=SC2086
         scripts/bench/llvm_builds.sh unpack /work/llvm $builds
         for build in apt $builds; do
@@ -283,10 +293,10 @@ jobs:
     # of the LLVM project are linked with ThinLTO, by its own clang and lld, and need its libc++,
     # with its ABI library, and Polly: its CMake packages name neither.
     - name: Build the measuring program with each build of LLVM
-      if: matrix.campaign == 'b7b-lib'
+      if: matrix.campaign == 'b7b-lib' || startsWith(matrix.campaign, 'b8a')
       run: |
         mv /work/build/v0.14.0 /work/build/apt
-        for build in apt-static almalinux fedora llvm.org; do
+        for build in $(cat /work/other-builds.txt); do
           start=$(date +%s)
           packages=$(echo "/work/llvm/$build"/lib*/cmake)
           compiler=(-DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20)
@@ -316,7 +326,7 @@ jobs:
             "$(ldd "/work/build/$build/compile_bench" | grep -cE 'libLLVM|libclang') shared" \
             "libraries of LLVM" | tee -a /work/out/llvm-builds.txt
         done
-        echo apt apt-static almalinux fedora llvm.org > /work/builds.txt
+        echo "apt $(cat /work/other-builds.txt)" > /work/builds.txt
 
     # Every source again. A full run gives the digests of the modules, to hold against these.
     - name: Compare the modules that each build gives
@@ -332,10 +342,75 @@ jobs:
         done
         python3 -B scripts/bench/ir_compare.py builds "${args[@]}"
 
+    # The analyzer pins v0.13.0 of compilerlib: bench/analyzer builds it with v0.14.0, without a
+    # change to its sources. Its own sources are the corpus, as its build on apt.llvm.org's LLVM
+    # compiles them, the target and the code model of that LLVM named, since Fedora's has others.
+    - name: Build the analyzer with each build of LLVM
+      if: startsWith(matrix.campaign, 'b8a')
+      run: |
+        analyzer=/work/corpus-src/analyzer
+        git clone --quiet https://github.com/CoreTrace/coretrace-stack-analyzer.git "$analyzer"
+        git -C "$analyzer" checkout --quiet --detach "$ANALYZER_SHA"
+        for build in apt fedora; do
+          start=$(date +%s)
+          tree="$analyzer/build"
+          options=()
+          if [[ "$build" == fedora ]]; then
+            tree=/work/build/analyzer-fedora
+            options=(-DCMAKE_EXE_LINKER_FLAGS=-Wl,--disable-new-dtags)
+          fi
+          packages=$(echo "/work/llvm/$build"/lib*/cmake)
+          cmake -S bench/analyzer -B "$tree" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 "${options[@]}" \
+            -DLLVM_DIR="$packages/llvm" -DClang_DIR="$packages/clang" \
+            -DCLANG_RESOURCE_DIR=/usr/lib/llvm-20/lib/clang/20 \
+            -DCLANG_EXECUTABLE=/usr/lib/llvm-20/bin/clang-20 \
+            -DANALYZER_DIR="$analyzer" -DCORETRACE_COMPILER_REPOSITORY="$PWD" \
+            -DCORETRACE_COMPILER_SHA="$V0140_SHA" > "/work/out/configure-analyzer-$build.log"
+          cmake --build "$tree" --target stack_usage_analyzer load_probe \
+            > "/work/out/build-analyzer-$build.log"
+          mkdir -p "/work/programs/$build"
+          ln -s "$tree/analyzer/stack_usage_analyzer" "$tree/libload_probe.so" \
+            "/work/build/$build/compile_bench" "/work/llvm/$build/bin/clang" \
+            "/work/programs/$build/"
+          mv "/work/programs/$build/libload_probe.so" "/work/programs/$build/load_probe.so"
+          program="/work/programs/$build/stack_usage_analyzer"
+          # The revision compiled into the program is that of the sources it was built with.
+          test "$(git -C "$tree/_deps/cc-src" rev-parse HEAD)" = "$V0140_SHA"
+          grep -q "$V0140_SHA" "$program"
+          if grep -q "$V0130_SHA" "$program"; then exit 1; fi
+          echo "analyzer on $build in $(($(date +%s) - start)) s: compilerlib" \
+            "$(git -C "$tree/_deps/cc-src" describe --tags), $(ldd "$program" |
+              grep -oE '/[^ ]*/lib(LLVM|clang-cpp)[^ ]*' | xargs readlink -f | tr '\n' ' ')" |
+            tee -a /work/out/llvm-builds.txt
+        done
+        test -z "$(git -C "$analyzer" status --porcelain)"
+        corpus() { # <name> <argument>...
+          python3 -I -B scripts/bench/compilation.py corpus analyzer --root "$analyzer" \
+            --build "$analyzer/build" --out "/work/corpus/$1.json" "${@:2}"
+        }
+        same=(--argument=--target=x86_64-pc-linux-gnu --argument=-fPIE)
+        corpus plain
+        corpus analyzer "${same[@]}"
+        # What the analyzer gives every command with --compdb-fast.
+        corpus docker "${same[@]}" --argument=-O0 --argument=-gline-tables-only \
+          --argument=-fno-sanitize=all
+        if [[ "$REDUCED" == true && "$CAMPAIGN" == b8a ]]; then
+          for name in analyzer docker; do
+            jq '.[:6]' "/work/corpus/$name.json" > /work/first-sources.json
+            mv /work/first-sources.json "/work/corpus/$name.json"
+          done
+        fi
+        # The options that the analyzer's GitHub action and Docker image give it.
+        echo "--analysis-profile=fast --resource-summary-cache-memory-only" \
+          "--resource-model=$analyzer/models/resource-lifetime/generic.txt" \
+          > /work/analyzer-options.txt
+
     # The configurations rotate from one repetition to the next. Past the deadline, no run
     # starts. The step fails when the results are not whole; the next ones keep them all the same.
     - name: Measure
-      if: matrix.campaign != 'b7a-check'
+      if: matrix.campaign != 'b7a-check' && !startsWith(matrix.campaign, 'b8a')
       timeout-minutes: 315
       run: |
         args=(--campaign "$CAMPAIGN" --out /work/out --deadline-min 300)
@@ -371,9 +446,11 @@ jobs:
           cat /work/out/machine.txt /work/out/limits.txt 2>/dev/null || true
           echo '```'
           cat /work/out/{pch-plan,llvm-builds}.txt 2>/dev/null | sed 's/^/    /' || true
-          for table in check/{traps,costs,check,analyses} builds; do
+          sed 's/^/    /' /work/out/cost-of-the-measure.txt 2>/dev/null || true
+          for table in check/{traps,costs,check,analyses} builds identity/identity \
+            b8a/{commands,docker,cold}/report; do
             if [[ -f "/work/out/$table.md" ]]; then
-              printf '\n#### %s\n\n' "${table#*/}"
+              printf '\n#### %s\n\n' "$table"
               cat "/work/out/$table.md"
             fi
           done
