@@ -8,6 +8,7 @@
 //                       [--consumer] [--consumer-passes N] [--debug FLAG] [--discard-value-names]
 //                       [--keep-ast] [--keep-heap] [--time-trace-dir DIR] [--pch PLAN]
 //                       [--clang PATH] [--keep-bitcode]
+//   compile_bench headers --pch PLAN --tmp DIR --out FILE [--jobs N]
 //   compile_bench fixed --source FILE --kind KIND --iterations N --tmp DIR --out FILE
 //   compile_bench check --compdb FILE --tmp DIR --out FILE
 //
@@ -36,6 +37,9 @@
 // --pch has compilerlib make the precompiled headers of PLAN (scripts/bench/pch.py), then give
 // each source its own; the threads make them first, and the load time counts them. --keep-bitcode
 // leaves the bitcode of `file` and `process` in --tmp, as <index of the source>.bc.
+//
+// headers makes the precompiled headers of PLAN alone, as --pch does, and leaves them in --tmp as
+// header-<index>.pch, for another program that takes them with -include-pch.
 //
 // fixed times one kind of step, --iterations times in one process, on one small source:
 //   driver           Clang's driver builds the compilation, in this process; nothing runs
@@ -754,6 +758,60 @@ namespace
             worker.join();
     }
 
+    // The precompiled headers that are used, in tmp.
+    void makeHeaders(const PchPlan& plan, const Options& options, const std::string& tmp,
+                     unsigned jobs, std::vector<HeaderResult>& headers)
+    {
+        forEachIndex(
+            headers.size(), jobs,
+            [&](size_t i)
+            {
+                HeaderResult& header = headers[i];
+                if (!header.used)
+                    return;
+                ArgumentChoices choices{options.get("debug"), !options.has("discard-value-names")};
+                choices.header = true;
+                header.output = tmp + "/header-" + std::to_string(i) + ".pch";
+                const auto start = Clock::now();
+                const compilerlib::CompileResult compiled =
+                    compilerlib::compile(compileArguments(plan.headers[i], choices, header.output));
+                header.compile = secondsBetween(start, Clock::now());
+                header.ok = compiled.success;
+                header.diagnostics = compiled.diagnostics;
+                if (header.ok)
+                    llvm::sys::fs::file_size(header.output, header.bytes);
+            });
+    }
+
+    llvm::json::Array headersJson(const PchPlan& plan, const std::vector<HeaderResult>& headers)
+    {
+        llvm::json::Array made;
+        for (size_t i = 0; i < headers.size(); ++i)
+            if (const HeaderResult& header = headers[i]; header.used)
+                made.push_back(llvm::json::Object{{"file", plan.headers[i].file},
+                                                  {"ok", header.ok},
+                                                  {"compile", header.compile},
+                                                  {"bytes", static_cast<int64_t>(header.bytes)},
+                                                  {"diagnostics", header.diagnostics}});
+        return made;
+    }
+
+    int headersCommand(const Options& options)
+    {
+        const PchPlan plan = readPlan(options.require("pch"));
+        std::vector<HeaderResult> headers(plan.headers.size());
+        for (const auto& [source, index] : plan.headerOf)
+            headers.at(index).used = true;
+        makeHeaders(plan, options, options.require("tmp"), std::stoul(options.get("jobs", "1")),
+                    headers);
+        bool failed = false;
+        for (const HeaderResult& header : headers)
+            failed |= header.used && !header.ok;
+        writeJson(options.require("out"),
+                  llvm::json::Object{{"headers", headersJson(plan, headers)}});
+        return failed;
+    }
+
     int loadCommand(const Options& options)
     {
         const std::vector<Unit> units = readCompdb(options.require("compdb"));
@@ -787,25 +845,7 @@ namespace
         const auto loadStart = Clock::now();
         const CpuTimes cpuStart = processCpu();
 
-        forEachIndex(
-            headers.size(), jobs,
-            [&](size_t i)
-            {
-                HeaderResult& header = headers[i];
-                if (!header.used)
-                    return;
-                ArgumentChoices choices{options.get("debug"), !options.has("discard-value-names")};
-                choices.header = true;
-                header.output = tmp + "/header-" + std::to_string(i) + ".pch";
-                const auto start = Clock::now();
-                const compilerlib::CompileResult compiled =
-                    compilerlib::compile(compileArguments(plan.headers[i], choices, header.output));
-                header.compile = secondsBetween(start, Clock::now());
-                header.ok = compiled.success;
-                header.diagnostics = compiled.diagnostics;
-                if (header.ok)
-                    llvm::sys::fs::file_size(header.output, header.bytes);
-            });
+        makeHeaders(plan, options, tmp, jobs, headers);
         const double headersWall = secondsBetween(loadStart, Clock::now());
 
         forEachIndex(
@@ -953,16 +993,8 @@ namespace
         };
         if (!headers.empty())
         {
-            llvm::json::Array made;
-            for (size_t i = 0; i < headers.size(); ++i)
-                if (const HeaderResult& header = headers[i]; header.used)
-                    made.push_back(llvm::json::Object{{"file", plan.headers[i].file},
-                                                      {"ok", header.ok},
-                                                      {"compile", header.compile},
-                                                      {"bytes", static_cast<int64_t>(header.bytes)},
-                                                      {"diagnostics", header.diagnostics}});
             root["headers_wall"] = headersWall;
-            root["headers"] = std::move(made);
+            root["headers"] = headersJson(plan, headers);
         }
         if (mode == "process")
         {
@@ -1233,9 +1265,11 @@ int main(int argc, char** argv)
         return loadCommand(
             Options(argc, argv,
                     {"consumer", "discard-value-names", "keep-ast", "keep-heap", "keep-bitcode"}));
+    if (command == "headers")
+        return headersCommand(Options(argc, argv, {}));
     if (command == "fixed")
         return fixedCommand(Options(argc, argv, {}));
     if (command == "check")
         return checkCommand(Options(argc, argv, {}));
-    fail("usage: compile_bench load|fixed|check --option value...");
+    fail("usage: compile_bench load|headers|fixed|check --option value...");
 }
