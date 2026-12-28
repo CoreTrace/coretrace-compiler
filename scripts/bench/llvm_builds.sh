@@ -9,6 +9,9 @@
 #   llvm.org    the archive of the LLVM project: a profile, ThinLTO and BOLT. Its libraries hold
 #               LLVM bitcode instead of machine code, and need its libc++
 #   apt-static  apt.llvm.org's own static libraries, where its packages choose the shared ones
+#   coretrace   our own, what llvm_pgo.sh packages, in $CORETRACE_LLVM: a profile and ThinLTO. It is
+#               apt.llvm.org's with its two shared libraries and its clang replaced; the headers,
+#               CMake's packages and every other program are the same files
 #
 #   llvm_builds.sh unpack <directory> <name>...   gives <directory>/<name>/{bin,include,lib...}
 #   llvm_builds.sh describe <name> <prefix>       says how a build was made, from its files alone
@@ -79,7 +82,7 @@ unpack_packages() { # <directory> <name> <base url> <package and digest>...
 }
 
 unpack() { # <directory> <name>
-  local prefix="$1/$2" archive digest package
+  local prefix="$1/$2" archive digest package file link
   case "$2" in
     almalinux) unpack_packages "$1" "$2" "$ALMALINUX" "${ALMALINUX_PACKAGES[@]}" ;;
     fedora) unpack_packages "$1" "$2" "$FEDORA" "${FEDORA_PACKAGES[@]}" ;;
@@ -112,6 +115,23 @@ unpack() { # <directory> <name>
       package+=';LLVMWindowsDriver'
       sed -i -E "/INTERFACE_LINK_LIBRARIES/s/([\";])LLVM\"/\1$package\"/" \
         "$prefix/lib/cmake/clang/ClangTargets.cmake"
+      ;;
+    coretrace)
+      cp -rs /usr/lib/llvm-20/. "$prefix"
+      # CMake finds the libraries from the place of its packages: copies, not links.
+      rm -rf "$prefix/lib/cmake"
+      cp -rL /usr/lib/llvm-20/lib/cmake "$prefix/lib/"
+      for file in lib/libLLVM.so.20.1 lib/libclang-cpp.so.20.1 bin/clang; do
+        # Its other names lead to it, no longer to the file of the packages.
+        find "$prefix/$(dirname "$file")" -maxdepth 1 -type l | while read -r link; do
+          [[ "$(readlink -f "$link")" == "$(readlink -f "/usr/lib/llvm-20/$file")" ]] || continue
+          ln -sfn "$(basename "$file")" "$link"
+        done
+        rm "$prefix/$file"
+      done
+      cp "${CORETRACE_LLVM:?}"/lib/*.so.20.1 "$prefix/lib/"
+      cp "$CORETRACE_LLVM/bin/clang-20" "$prefix/bin/clang"
+      chmod +x "$prefix/bin/clang"
       ;;
     *) echo "llvm_builds: unknown build $2" >&2; return 2 ;;
   esac
