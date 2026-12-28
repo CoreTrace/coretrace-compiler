@@ -407,6 +407,39 @@ jobs:
           "--resource-model=$analyzer/models/resource-lifetime/generic.txt" \
           > /work/analyzer-options.txt
 
+    # Every source, whether the run is reduced or not.
+    - name: Compare what the analyzer reads and reports in each configuration
+      if: matrix.campaign == 'b8a-check'
+      run: |
+        read -ra options < /work/analyzer-options.txt
+        python3 -B scripts/bench/end_to_end_check.py --out /work/out/identity \
+          --campaign-corpus /work/corpus/analyzer.json --docker-corpus /work/corpus/docker.json \
+          --plain-corpus /work/corpus/plain.json --resource-dir /usr/lib/llvm-20/lib/clang/20 \
+          --llvm-bin /usr/lib/llvm-20/bin --revision "$V0140_SHA" \
+          --build apt=/work/programs/apt --build fedora=/work/programs/fedora \
+          --libraries "fedora=$(readlink -f /work/llvm/fedora/lib64)" -- "${options[@]}"
+
+    # The times of b8a are taken with --timing and with the probe: what these cost.
+    - name: Time what the measure itself costs
+      if: matrix.campaign == 'b8a-check'
+      run: |
+        read -ra options < /work/analyzer-options.txt
+        program=/work/programs/apt/stack_usage_analyzer
+        options+=(--compdb=/work/corpus/analyzer.json --jobs=2 --format=json)
+        for repetition in 1 2 3 4; do
+          for way in plain measured; do
+            command=("$program" "${options[@]}")
+            if [[ "$way" == measured ]]; then
+              command=(env LD_PRELOAD=/work/programs/apt/load_probe.so LOAD_PROBE=/work/probe.json
+                "${command[@]}" --timing)
+            fi
+            start=$(date +%s%N)
+            scripts/bench/limited.sh "${command[@]}" > "/work/$way.json" 2> /dev/null
+            echo "$way $repetition: $((($(date +%s%N) - start) / 1000000)) ms"
+          done
+          cmp /work/plain.json /work/measured.json
+        done | tee /work/out/cost-of-the-measure.txt
+
     # The configurations rotate from one repetition to the next. Past the deadline, no run
     # starts. The step fails when the results are not whole; the next ones keep them all the same.
     - name: Measure
