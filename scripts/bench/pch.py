@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Precompiled headers that the sources of a corpus can share, for the campaign b7a.
 
-  pch.py plan --corpus FILE --clang PATH --out DIR [--jobs N]
+  pch.py plan --corpus FILE --clang COMMAND --out DIR [--jobs N] [--kinds KIND[,KIND...]]
 
 Clang reads a precompiled header before the source, so what it holds comes first, whatever the
 source includes first. plan preprocesses every source and makes three kinds of headers, by what
@@ -22,9 +22,11 @@ Sources share a precompiled header only if they have the same arguments. Each ki
 preprocessing the source again behind its header: a source whose text would not be as said above
 gets no precompiled header. DIR/<kind>.json is the plan that compile_bench takes with --pch;
 <kind>-instantiated.json is the same with the templates of the headers instantiated in the
-precompiled header (-fpch-instantiate-templates). DIR/study.json has what was found: how many
-sources share their first inclusions, as written and as the parser reads them, the headers whose
-text depends on what comes before them, and the time the plan took.
+precompiled header (-fpch-instantiate-templates). For a program that reads a compile database,
+DIR/<plan>-commands.json is the corpus where each source takes its header, which compile_bench
+headers makes in DIR/<plan>. DIR/study.json has what was found: how many sources share their first
+inclusions, as written and as the parser reads them, the headers whose text depends on what comes
+before them, and the time the plan took.
 """
 
 import argparse
@@ -35,6 +37,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -248,9 +251,9 @@ def common_group(readings, name):
 
 def preprocess(clang, unit, *more):
     arguments = [argument for argument in unit["arguments"] if argument != "-c"]
-    ran = subprocess.run([clang, *arguments, *more, "-E", unit["file"]], cwd=unit["directory"],
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         errors="replace")
+    ran = subprocess.run([*shlex.split(clang), *arguments, *more, "-E", unit["file"]],
+                         cwd=unit["directory"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, errors="replace")
     if ran.returncode != 0:
         raise SystemExit("cannot preprocess %s:\n%s" % (unit["file"], ran.stderr[-2000:]))
     return ran.stdout.splitlines()
@@ -276,9 +279,9 @@ def header_language(source):
 def search_directories(clang, unit):
     """Where the angle brackets of this unit look, in order."""
     arguments = [argument for argument in unit["arguments"] if argument != "-c"]
-    ran = subprocess.run([clang, *arguments, "-E", "-v", "-x", header_language(unit["file"]),
-                          os.devnull], cwd=unit["directory"], stdout=subprocess.DEVNULL,
-                         stderr=subprocess.PIPE, text=True, check=True)
+    ran = subprocess.run([*shlex.split(clang), *arguments, "-E", "-v", "-x",
+                          header_language(unit["file"]), os.devnull], cwd=unit["directory"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=True)
     listed = ran.stderr.split("#include <...> search starts here:\n")[1]
     return [os.path.normpath(line.strip()) for line in
             listed.split("End of search list.")[0].splitlines()]
@@ -295,10 +298,14 @@ def share_first(units, count):
     return sum(sources for sources in first.values() if sources > 1)
 
 
+def read_corpus(path):
+    with open(path) as corpus:
+        return {unit["file"]: unit for unit in json.load(corpus)}
+
+
 def plan_command(options):
     started = time.monotonic()
-    with open(options.corpus) as corpus:
-        units = {unit["file"]: unit for unit in json.load(corpus)}
+    units = read_corpus(options.corpus)
     os.makedirs(options.out, exist_ok=True)
     pool = concurrent.futures.ProcessPoolExecutor(options.jobs)
     kept = tempfile.TemporaryDirectory()
@@ -310,7 +317,10 @@ def plan_command(options):
     for file, unit in units.items():
         families.setdefault((unit["directory"], *unit["arguments"]), []).append(file)
 
-    groups = {kind: [] for kind in KINDS}
+    kinds = options.kinds.split(",")
+    finders = {"prefix": lambda members, name: prefix_groups(members, name, SMALLEST),
+               "strict": strict_groups, "common": common_group}
+    groups = {kind: [] for kind in kinds}
     for files in families.values():
         members = {file: readings[file] for file in files}
         search = search_directories(options.clang, units[files[0]])
@@ -319,10 +329,8 @@ def plan_command(options):
             system = any(header in reading.system for reading in members.values())
             return spelled(header, search) if system else None
 
-        for kind, found in (("prefix", prefix_groups(members, name, SMALLEST)),
-                            ("strict", strict_groups(members, name)),
-                            ("common", common_group(members, name))):
-            groups[kind] += [(group, name) for group in found]
+        for kind in kinds:
+            groups[kind] += [(group, name) for group in finders[kind](members, name)]
     planned_seconds = time.monotonic() - started
 
     total = sum(sum(reading.sizes.values()) for reading in readings.values())
@@ -335,7 +343,7 @@ def plan_command(options):
     accepted = {"prefix": {"same text, same order"},
                 "strict": {"same text, same order", "same text, other order"},
                 "common": {"same text, same order", "same text, other order", "text added"}}
-    for kind in KINDS:
+    for kind in kinds:
         plan = {"headers": [], "sources": {}}
         facts = {"headers": [], "texts": collections.Counter(), "alone": {}}
         for index, (group, name) in enumerate(groups[kind]):
@@ -367,20 +375,36 @@ def plan_command(options):
                        for header in plan["headers"]]
             with open(os.path.join(options.out, kind + suffix + ".json"), "w") as out:
                 json.dump({"headers": headers, "sources": plan["sources"]}, out, indent=1)
+            write_commands(units, plan["sources"], os.path.join(options.out, kind + suffix))
         print("%-6s %d precompiled headers for %d sources: %s%s" % (
             kind, len(plan["headers"]), len(plan["sources"]),
             ", ".join("%d with %s" % (count, text) for text, count in facts["texts"].items()),
             "; left alone: %s" % ", ".join(facts["alone"]) if facts["alone"] else ""))
+    study["checking_seconds"] = time.monotonic() - started - planned_seconds
     with open(os.path.join(options.out, "study.json"), "w") as out:
         json.dump(study, out, indent=1)
     print("%d sources, %.0f MB of text; command lines %s; sharing their first 1, 2 and 3 "
-          "inclusions as written: %s; preprocessed in %.1f s, planned in %.1f s" % (
+          "inclusions as written: %s; preprocessed in %.1f s, planned in %.1f s, checked in %.1f s" % (
               len(units), total / 1e6, study["command_lines"],
               list(study["sources_sharing_their_first_inclusions_as_written"].values()),
-              read_seconds, planned_seconds))
-    if groups["prefix"] and set(study["kinds"]["prefix"]["texts"]) != {"same text, same order"}:
+              read_seconds, planned_seconds, study["checking_seconds"]))
+    if groups.get("prefix") and set(study["kinds"]["prefix"]["texts"]) != {"same text, same order"}:
         sys.exit("a true prefix changes the text of a source")
 
+
+def write_commands(units, sources, plan):
+    """The compile database where each source takes its precompiled header."""
+    os.makedirs(plan, exist_ok=True)
+    commands = []
+    for file, unit in units.items():
+        header = ["-include-pch", os.path.join(os.path.abspath(plan), "header-%d.pch" %
+                                               sources[file])] if file in sources else []
+        commands.append(dict(unit, arguments=unit["arguments"] + header))
+    with open(plan + "-commands.json", "w") as out:
+        json.dump(commands, out, indent=1)
+
+
+# ---- study ----------------------------------------------------------------------------------
 
 def varying_headers(readings):
     """The headers of several sources whose text is not the same in all of them."""
@@ -400,9 +424,10 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser("plan")
     plan.add_argument("--corpus", required=True)
-    plan.add_argument("--clang", required=True)
+    plan.add_argument("--clang", required=True, help="the program, options of its own after")
     plan.add_argument("--out", required=True)
     plan.add_argument("--jobs", type=int, default=os.cpu_count())
+    plan.add_argument("--kinds", default=",".join(KINDS))
     options = parser.parse_args()
     plan_command(options)
 

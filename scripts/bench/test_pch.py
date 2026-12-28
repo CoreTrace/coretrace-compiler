@@ -2,9 +2,61 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests pch.py on small preprocessed texts: python3 scripts/bench/test_pch.py"""
 
+import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 import pch
+
+# A preprocessor that knows #include <name>, each header once, and what pch.py asks of clang.
+CLANG = """#!/usr/bin/env python3
+import os, sys
+arguments = sys.argv[1:]
+search = [arguments[i + 1] for i, argument in enumerate(arguments) if argument == "-isystem"]
+if "--version" in arguments:
+    sys.exit(print("clang version", open(sys.argv[0] + ".version").read()))
+if "-v" in arguments:
+    listed = "".join(" %s\\n" % directory for directory in search)
+    sys.exit(sys.stderr.write("#include <...> search starts here:\\n" + listed +
+                              "End of search list.\\n") and 0)
+read = set()
+
+
+def expand(path, flags):
+    print('# 1 "%s"%s' % (path, flags))
+    for line in open(path):
+        name = line[10:].strip("<>\\n") if line.startswith("#include") else None
+        found = [os.path.join(directory, name) for directory in search if name and
+                 os.path.exists(os.path.join(directory, name))]
+        if name is None:
+            print(line, end="")
+        elif found[0] not in read:
+            read.add(found[0])
+            expand(found[0], " 1 3")
+            print('# 1 "%s" 2' % path)
+
+
+source = arguments[-1]
+print('# 1 "%s"' % source)
+if "-include" in arguments:
+    expand(arguments[arguments.index("-include") + 1], " 1")
+    print('# 1 "%s" 2' % source)
+for line in open(source):
+    name = line[10:].strip("<>\\n") if line.startswith("#include") else None
+    if name is None:
+        print(line, end="")
+        continue
+    path = next(path for path in (os.path.join(directory, name) for directory in search)
+                if os.path.exists(path))
+    if path not in read:
+        read.add(path)
+        expand(path, " 1 3")
+        print('# 1 "%s" 2' % source)
+"""
 
 
 def preprocessed(name, *items):
@@ -168,6 +220,52 @@ class Texts(unittest.TestCase):
     def test_text_that_changes(self):
         self.assertEqual(self.compare(["int f();"], ["long f();"]),
                          {"kind": "text changed", "moved": 0, "added": 1, "removed": 1})
+
+
+class Commands(unittest.TestCase):
+    """Two sources that read the same two headers in opposite orders, planned with CLANG."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        for name in ("early", "late"):
+            (self.root / name).mkdir()
+        for name, text in (("late/a.h", "class a;\n"), ("late/b.h", "class b;\n"),
+                           ("one.cpp", "#include <a.h>\n#include <b.h>\nint one;\n"),
+                           ("two.cpp", "#include <b.h>\n#include <a.h>\nint two;\n"),
+                           ("clang", CLANG), ("clang.version", "20.1.8")):
+            (self.root / name).write_text(text)
+        (self.root / "clang").chmod(0o755)
+        self.search = ["-isystem", str(self.root / "early"), "-isystem", str(self.root / "late")]
+        self.corpus = [{"directory": str(self.root), "file": str(self.root / name),
+                        "arguments": ["-O2", *self.search, "-c"]} for name in ("one.cpp", "two.cpp")]
+        (self.root / "corpus.json").write_text(json.dumps(self.corpus))
+        ran = self.command("plan", "--kinds", "strict", "--jobs", "2")
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+
+    def command(self, name, *more):
+        return subprocess.run(
+            [sys.executable, "-B", pch.__file__, name, "--corpus", str(self.root / "corpus.json"),
+             "--clang", str(self.root / "clang"), "--out", str(self.root / "plan"), *more],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def test_only_the_kinds_asked_for_are_planned(self):
+        self.assertEqual(sorted(path.name for path in (self.root / "plan").glob("*.json")),
+                         ["strict-commands.json", "strict-instantiated-commands.json",
+                          "strict-instantiated.json", "strict.json", "study.json"])
+        plan = json.loads((self.root / "plan" / "strict.json").read_text())
+        self.assertEqual(plan["sources"], {unit["file"]: 0 for unit in self.corpus})
+        self.assertEqual(Path(plan["headers"][0]["file"]).read_text(),
+                         "#include <a.h>\n#include <b.h>\n")
+
+    def test_the_compile_database_gives_each_source_its_precompiled_header(self):
+        commands = json.loads(
+            (self.root / "plan" / "strict-instantiated-commands.json").read_text())
+        header = str(self.root / "plan" / "strict-instantiated" / "header-0.pch")
+        self.assertEqual(commands, [dict(unit, arguments=unit["arguments"] +
+                                         ["-include-pch", header]) for unit in self.corpus])
+        self.assertTrue(os.path.isdir(os.path.dirname(header)))
 
 
 class DirectInclusions(unittest.TestCase):
