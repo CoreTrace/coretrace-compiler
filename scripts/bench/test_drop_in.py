@@ -41,6 +41,8 @@ here = os.path.dirname(os.path.realpath(sys.argv[0]))
 other = open(here + "/OTHER").read()
 if "-S" in sys.argv:
     text = '\\t.ident "Vendor%s clang version 20.1.8 (x)"\\n\\tret\\n' % other
+    if "-fno-verbose-asm" not in sys.argv:
+        text += "# string offset=%d\\n" % (len(here) + ("new" in here))
     if other == "code" and "-O2" in sys.argv:
         text += "\\tud2\\n"
     open(sys.argv[sys.argv.index("-o") + 1], "w").write(text)
@@ -66,7 +68,8 @@ class DropIn(unittest.TestCase):
             self.write(build + "/bin/OTHER", "")
             self.library(build, SYMBOLS)
         self.write("apt/bin/NEEDS", "strong data")
-        self.program("apt/bin/opt", "#!/bin/sh\necho ${LD_LIBRARY_PATH:+CoreTrace }LLVM version 20\n")
+        self.program("apt/bin/opt",
+                     "#!/bin/sh\necho ${LD_LIBRARY_PATH:+CoreTrace }LLVM version 20\n")
         for name, text in (("llvm-nm", NM), ("llvm-readelf", READELF), ("ldd", LDD)):
             self.program("tools/" + name, text)
         self.write("a.c", "")
@@ -86,11 +89,12 @@ class DropIn(unittest.TestCase):
         for name in drop_in.LIBRARIES:
             self.write("%s/lib/%s" % (build, name), "\n".join(symbols) + "\n--\n" + elf)
 
-    def check(self):
+    def check(self, *more):
         ran = subprocess.run(
             [sys.executable, "-B", drop_in.__file__, "--reference", str(self.root / "apt"),
              "--build", str(self.root / "new"), "--tools", str(self.root / "tools"), "--compdb",
-             str(self.root / "corpus.json"), "--out", str(self.root / "out"), "--jobs", "2"],
+             str(self.root / "corpus.json"), "--out", str(self.root / "out"), "--jobs", "2",
+             *more],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             env=dict(os.environ, PATH="%s:%s" % (self.root / "tools", os.environ["PATH"])))
         found = self.root / "out" / "drop_in.json"
@@ -104,8 +108,16 @@ class DropIn(unittest.TestCase):
         self.assertEqual(found["libraries"]["libLLVM.so.20.1"]["glibc"], ["2.34", "2.34"])
         self.assertEqual(found["programs"], {"checked": 2, "undefined": {}, "other": []})
         self.assertEqual(found["defaults"]["different"], {})
-        # Its name in the version is not a difference.
+        # Its name in the version is not a difference, nor what follows from its length.
         self.assertEqual(found["code"], {"compared": len(drop_in.WAYS), "different": []})
+
+    def test_a_program_of_the_users_is_only_looked_up(self):
+        self.program("user/bin/tool", "#!/bin/sh\necho $$ $LD_LIBRARY_PATH\n")
+        self.write("user/bin/NEEDS", "strong")
+        self.library("user", SYMBOLS)
+        ran, found = self.check("--program", str(self.root / "user" / "bin" / "tool"))
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        self.assertEqual(found["programs"]["checked"], 3)
 
     def test_a_function_inlined_everywhere_may_go_not_one_that_a_program_needs(self):
         self.library("new", SYMBOLS[:2])
@@ -141,7 +153,8 @@ class DropIn(unittest.TestCase):
         self.write("new/bin/OTHER", "code")
         ran, found = self.check()
         self.assertEqual(ran.returncode, 1, ran.stdout)
-        self.assertEqual([way for _, way in found["code"]["different"]], ["-O2"])
+        self.assertEqual([[way, lines] for _, way, lines in found["code"]["different"]],
+                         [["-O2", ["", "\tud2"]]])
 
 
 if __name__ == "__main__":

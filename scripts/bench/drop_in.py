@@ -11,7 +11,7 @@ Both directories are those of an LLVM: bin/clang, and lib with the two shared li
              the symbols they give. A function that each program compiles for itself (weak) may go;
              the others, and the size of the data, are what programs are linked with
   programs   those of the reference and each --program, on the libraries of the build instead of
-             their own: every symbol is looked up, then --version is asked of each
+             their own: every symbol is looked up, then --version is asked of the former
   defaults   what each clang does when nothing is asked for: target, macros, directories, and the
              jobs of its driver for several kinds of compilations and links
   code       the assembly that each clang gives for every source of each --compdb, a corpus of
@@ -24,7 +24,6 @@ weak functions that are gone.
 
 import argparse
 import collections
-import hashlib
 import json
 import os
 import re
@@ -35,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pgo_train
+from ir_compare import first_difference
 
 LIBRARIES = ("libLLVM.so.20.1", "libclang-cpp.so.20.1")
 WAYS = ("-O0 -g", "-O2", "-O3 -g")
@@ -162,6 +162,8 @@ def compare_programs(options, pool, problems):
              [*sorted(map(str, Path(options.reference, "bin").iterdir())),
               *sorted(map(str, Path(options.reference, "lib").glob("*.so*"))), *options.program]}
 
+    given = set(map(os.path.realpath, options.program))
+
     def check(path):
         library = ".so" in os.path.basename(path)
         libraries, before = looked_up(path, own)
@@ -170,8 +172,9 @@ def compare_programs(options, pool, problems):
             return None
         taken, missing = looked_up(path, other)
         elsewhere = [other for other in taken if not other.startswith(options.build)]
-        same = library or len({(code, without_names(text, options.reference)) for code, text in (
-            output_of([path, "--version"], env=env) for env in (own, other))}) == 1
+        same = library or path in given or len({
+            (code, without_names(text, options.reference)) for code, text in (
+                output_of([path, "--version"], env=env) for env in (own, other))}) == 1
         return path, sorted(set(missing) - set(before)), elsewhere, same
 
     checked = [found for found in pool.map(check, paths) if found]
@@ -236,26 +239,26 @@ def units_of(options):
 def compare_code(options, pool, problems):
     units = [(*unit, way) for unit in units_of(options) for way in WAYS]
     with tempfile.TemporaryDirectory() as scratch:
-        def digests(index):
+        def compare(index):
             directory, file, arguments, way = units[index]
-            found = []
+            texts = []
             for side, prefix in enumerate((options.reference, options.build)):
                 out = os.path.join(scratch, "%d-%d.s" % (index, side))
                 code, text = output_of([os.path.join(prefix, "bin", "clang"), *arguments,
-                                        *way.split(), "-w", "-S", file, "-o", out], cwd=directory)
+                                        *way.split(), "-w", "-fno-verbose-asm", "-S", file, "-o",
+                                        out], cwd=directory)
                 if code != 0:
                     return "%s, %s: %s" % (file, way, text[-300:])
-                found.append(hashlib.sha256(without_names(
-                    Path(out).read_text(errors="replace"), prefix).encode()).hexdigest())
+                texts.append(without_names(Path(out).read_text(errors="replace"), prefix))
                 os.remove(out)
-            return found[0] == found[1]
+            return None if texts[0] == texts[1] else [file, way, first_difference(*texts)]
 
-        same = list(pool.map(digests, range(len(units))))
-    problems += [found for found in same if isinstance(found, str)][:10]
-    different = [[file, way] for (_, file, _, way), found in zip(units, same) if found is False]
+        found = list(pool.map(compare, range(len(units))))
+    problems += [failure for failure in found if isinstance(failure, str)][:10]
+    different = [difference for difference in found if isinstance(difference, list)]
     if different:
-        problems.append("other code: %d of %d, %s first" % (len(different), len(units),
-                                                            ", ".join(different[0])))
+        problems.append("other code: %d of %d, %s, %s first: %s" % (
+            len(different), len(units), *different[0]))
     return {"compared": len(units), "different": different}
 
 
