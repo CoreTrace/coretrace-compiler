@@ -440,6 +440,30 @@ jobs:
           cmp /work/plain.json /work/measured.json
         done | tee /work/out/cost-of-the-measure.txt
 
+    # On one machine, one after the other: the commands as they are, those of the Docker image,
+    # then the first ones with the disk cache emptied before each run.
+    - name: Time the analyzer from its command to its report
+      if: matrix.campaign == 'b8a'
+      timeout-minutes: 330
+      run: |
+        read -ra options < /work/analyzer-options.txt
+        measure() { # <name> <corpus> <threads> <repetitions> <minutes> <option>...
+          local repetitions=$4
+          [[ "$REPETITIONS" != 0 ]] && repetitions=$REPETITIONS
+          [[ "$REDUCED" == true ]] && repetitions=1
+          scripts/bench/limited.sh python3 -B scripts/bench/end_to_end.py run \
+            --out "/work/out/b8a/$1" --corpus "/work/corpus/$2.json" --threads "$3" \
+            --reps "$repetitions" --deadline-min "$5" \
+            --build apt=/work/programs/apt --build fedora=/work/programs/fedora \
+            --resource-dir /usr/lib/llvm-20/lib/clang/20 "${@:6}" | tee "/work/out/run-$1.log"
+        }
+        status=0
+        measure commands analyzer 1,2 8 190 -- "${options[@]}" || status=1
+        measure docker docker 2 8 60 -- "${options[@]}" --compdb-fast || status=1
+        measure cold analyzer 2 4 60 --cold 'sudo sh -c "sync; echo 3 > /proc/sys/vm/drop_caches"' \
+          -- "${options[@]}" || status=1
+        exit "$status"
+
     # The configurations rotate from one repetition to the next. Past the deadline, no run
     # starts. The step fails when the results are not whole; the next ones keep them all the same.
     - name: Measure
