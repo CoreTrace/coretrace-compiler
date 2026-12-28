@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Precompiled headers that the sources of a corpus can share, for the campaign b7a.
 
-  pch.py plan --corpus FILE --clang COMMAND --out DIR [--jobs N] [--kinds KIND[,KIND...]]
+  pch.py plan   --corpus FILE --clang COMMAND --out DIR [--jobs N] [--kinds KIND[,KIND...]]
+  pch.py verify --corpus FILE --clang COMMAND --out DIR
 
 Clang reads a precompiled header before the source, so what it holds comes first, whatever the
 source includes first. plan preprocesses every source and makes three kinds of headers, by what
@@ -27,6 +28,11 @@ DIR/<plan>-commands.json is the corpus where each source takes its header, which
 headers makes in DIR/<plan>. DIR/study.json has what was found: how many sources share their first
 inclusions, as written and as the parser reads them, the headers whose text depends on what comes
 before them, and the time the plan took.
+
+verify tells, without reading the sources again, whether a plan kept from a former run still holds:
+the commands, the version of Clang and the contents of every file read are the same, and no header
+of the same name has appeared earlier in the search path. Clang alone would not see all of these
+(pch_check.py traps). It fails, and names what changed, when the plan has to be made again.
 """
 
 import argparse
@@ -321,9 +327,12 @@ def plan_command(options):
     finders = {"prefix": lambda members, name: prefix_groups(members, name, SMALLEST),
                "strict": strict_groups, "common": common_group}
     groups = {kind: [] for kind in kinds}
+    searched = []
     for files in families.values():
         members = {file: readings[file] for file in files}
         search = search_directories(options.clang, units[files[0]])
+        searched.append((search, sorted({header for file in files
+                                         for header in readings[file].includer})))
 
         def name(header, search=search, members=members):
             system = any(header in reading.system for reading in members.values())
@@ -381,6 +390,8 @@ def plan_command(options):
             ", ".join("%d with %s" % (count, text) for text, count in facts["texts"].items()),
             "; left alone: %s" % ", ".join(facts["alone"]) if facts["alone"] else ""))
     study["checking_seconds"] = time.monotonic() - started - planned_seconds
+    with open(os.path.join(options.out, "inputs.json"), "w") as out:
+        json.dump(inputs(options, units, searched), out)
     with open(os.path.join(options.out, "study.json"), "w") as out:
         json.dump(study, out, indent=1)
     print("%d sources, %.0f MB of text; command lines %s; sharing their first 1, 2 and 3 "
@@ -404,6 +415,65 @@ def write_commands(units, sources, plan):
         json.dump(commands, out, indent=1)
 
 
+# ---- verify ---------------------------------------------------------------------------------
+
+def shadows(search, headers):
+    """Where a header of the same name is, or would be, found before one of these."""
+    # ponytail: not the directory of the including file, which quotes search first.
+    found = set()
+    for header in headers:
+        for place, directory in enumerate(search):
+            if header.startswith(directory + "/"):
+                found.update(os.path.join(earlier, header[len(directory) + 1:])
+                             for earlier in search[:place])
+    return {path for path in found if os.path.exists(path)}
+
+
+def digest_of(path):
+    try:
+        with open(path, "rb") as file:
+            return hashlib.sha256(file.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def clang_version(clang):
+    return subprocess.run([*shlex.split(clang), "--version"], stdout=subprocess.PIPE, text=True,
+                          check=True).stdout
+
+
+def inputs(options, units, searched):
+    """What a plan was made from. searched: the search path of sources and what they read."""
+    return {"corpus": digest_of(options.corpus), "clang": clang_version(options.clang),
+            "files": {path: digest_of(path) for path in sorted(
+                set(units).union(*(headers for _, headers in searched)))},
+            "searched": [{"search": search, "headers": headers,
+                          "shadows": sorted(shadows(search, headers))}
+                         for search, headers in searched]}
+
+
+def changes_since(made, options):
+    if digest_of(options.corpus) != made["corpus"]:
+        yield "other commands"
+    if clang_version(options.clang) != made["clang"]:
+        yield "another clang"
+    for path, digest in made["files"].items():
+        if digest_of(path) != digest:
+            yield path + " changed"
+    for searched in made["searched"]:
+        for path in sorted(shadows(searched["search"], searched["headers"]) -
+                           set(searched["shadows"])):
+            yield path + " appeared"
+
+
+def verify_command(options):
+    with open(os.path.join(options.out, "inputs.json")) as kept:
+        made = json.load(kept)
+    changes = list(changes_since(made, options))
+    print("\n".join(changes or ["the plan holds: %d files are the same" % len(made["files"])]))
+    sys.exit(bool(changes))
+
+
 # ---- study ----------------------------------------------------------------------------------
 
 def varying_headers(readings):
@@ -422,14 +492,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    plan = commands.add_parser("plan")
-    plan.add_argument("--corpus", required=True)
-    plan.add_argument("--clang", required=True, help="the program, options of its own after")
-    plan.add_argument("--out", required=True)
+    plan, verify = commands.add_parser("plan"), commands.add_parser("verify")
+    for command in (plan, verify):
+        command.add_argument("--corpus", required=True)
+        command.add_argument("--clang", required=True, help="the program, options of its own after")
+        command.add_argument("--out", required=True)
     plan.add_argument("--jobs", type=int, default=os.cpu_count())
     plan.add_argument("--kinds", default=",".join(KINDS))
     options = parser.parse_args()
-    plan_command(options)
+    {"plan": plan_command, "verify": verify_command}[options.command](options)
 
 
 if __name__ == "__main__":

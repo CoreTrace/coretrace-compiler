@@ -252,7 +252,7 @@ class Commands(unittest.TestCase):
 
     def test_only_the_kinds_asked_for_are_planned(self):
         self.assertEqual(sorted(path.name for path in (self.root / "plan").glob("*.json")),
-                         ["strict-commands.json", "strict-instantiated-commands.json",
+                         ["inputs.json", "strict-commands.json", "strict-instantiated-commands.json",
                           "strict-instantiated.json", "strict.json", "study.json"])
         plan = json.loads((self.root / "plan" / "strict.json").read_text())
         self.assertEqual(plan["sources"], {unit["file"]: 0 for unit in self.corpus})
@@ -266,6 +266,39 @@ class Commands(unittest.TestCase):
         self.assertEqual(commands, [dict(unit, arguments=unit["arguments"] +
                                          ["-include-pch", header]) for unit in self.corpus])
         self.assertTrue(os.path.isdir(os.path.dirname(header)))
+
+    def test_a_plan_holds_until_something_it_was_made_from_changes(self):
+        def rewritten(name, text):
+            former = os.stat(self.root / name)
+            (self.root / name).write_text(text)
+            os.utime(self.root / name, ns=(former.st_atime_ns, former.st_mtime_ns))
+
+        def verified():
+            ran = self.command("verify")
+            return ran.returncode, ran.stdout
+
+        self.assertEqual(verified()[0], 0, verified()[1])
+        # Each: what changes, how it is undone, and what verify names.
+        for change, undo, named in (
+                # Neither its size nor its time change: Clang would not see it.
+                (lambda: rewritten("late/a.h", "class c;\n"),
+                 lambda: rewritten("late/a.h", "class a;\n"), "late/a.h changed"),
+                (lambda: (self.root / "early/b.h").write_text("class b;\n"),
+                 lambda: (self.root / "early/b.h").unlink(), "early/b.h appeared"),
+                (lambda: rewritten("two.cpp", "#include <a.h>\n"),
+                 lambda: rewritten("two.cpp", "#include <b.h>\n#include <a.h>\nint two;\n"),
+                 "two.cpp changed"),
+                (lambda: (self.root / "clang.version").write_text("20.1.9"),
+                 lambda: (self.root / "clang.version").write_text("20.1.8"), "another clang"),
+                (lambda: (self.root / "corpus.json").write_text(json.dumps(self.corpus[:1])),
+                 lambda: (self.root / "corpus.json").write_text(json.dumps(self.corpus)),
+                 "other commands")):
+            change()
+            code, said = verified()
+            self.assertEqual(code, 1, named)
+            self.assertIn(named, said)
+            undo()
+            self.assertEqual(verified()[0], 0, verified()[1])
 
 
 class DirectInclusions(unittest.TestCase):
