@@ -40,7 +40,9 @@ LIBRARIES = ("libLLVM.so.20.1", "libclang-cpp.so.20.1")
 WAYS = ("-O0 -g", "-O2", "-O3 -g")
 VERSION = re.compile(r'(?:\w+ )?(?:[Cc]lang (?:version )?)?20\.1\.8 \([^)"]*\)')
 KINDS = {"T": "functions", "W": "weak functions", "V": "weak data", "D": "data", "B": "data",
-         "R": "constants", "A": "absolute"}
+         "R": "constants"}
+# The ends of the sections, which one linker exports and the other does not.
+OF_THE_LINKER = ("__bss_start", "_edata", "_end")
 CPP = "--driver-mode=g++"
 TARGETS = ("aarch64-linux-gnu", "i686-linux-gnu", "riscv64-linux-gnu", "wasm32-wasi",
            "x86_64-w64-mingw32", "arm64-apple-macosx14")
@@ -93,7 +95,8 @@ def symbols_of(tools, library):
     found = {}
     for line in text.splitlines():
         name, kind, *rest = line.split(" ")
-        if "@" in name:
+        # An absolute one is the name of the version of the symbols, not a symbol.
+        if "@" in name and kind != "A" and name.split("@")[0] not in OF_THE_LINKER:
             found[name.split("@")[0]] = kind.upper(), int(rest[1], 16) if len(rest) > 1 else 0
     return found
 

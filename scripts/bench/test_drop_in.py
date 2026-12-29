@@ -136,6 +136,12 @@ class DropIn(unittest.TestCase):
         self.assertIn("needs symbols that the build has not", ran.stdout)
         self.assertEqual(found["programs"]["undefined"]["opt"], ["inlined"])
 
+    def test_what_each_linker_adds_on_its_own_does_not_count(self):
+        self.library("apt", SYMBOLS + ["L@@L A 0", "_end@@L D 40", "__bss_start@@L D 30"])
+        ran, found = self.check()
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        self.assertEqual(found["libraries"]["libLLVM.so.20.1"]["missing"], {})
+
     def test_a_missing_function_or_data_of_another_size_fails(self):
         self.library("new", ["data@@L D 20 10", SYMBOLS[2]])
         ran, found = self.check()
