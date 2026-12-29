@@ -16,6 +16,10 @@
 #   llvm_pgo.sh build <work> optimized
 #   llvm_pgo.sh package <work> <directory>   what was built, stripped, and what it cost
 #
+# Then, to check what was packaged, and never part of it:
+#   llvm_pgo.sh symbols <work> <directory>   what each module says of the symbols it defines
+#   llvm_pgo.sh testers <work> <directory>   c-index-test and its libclang, of the same build
+#
 # Each step leaves in <work>/facts its log, its time, its largest process, and the least memory
 # and disk that it left.
 #
@@ -255,9 +259,42 @@ package() { # <work> <directory>
   cp -r "$work/facts" "$out/"
 }
 
-command="${1:?usage: llvm_pgo.sh prepare | sources|configure|foretell|build|train|package <work> ...}"
+# One line for each symbol and what its modules say of it, with their number, in <library>.txt. With
+# an O, the linker may leave it out of the table of symbols: every program that uses it has it too.
+symbols() { # <work> <directory>
+  local library trees file
+  mkdir -p "$2"
+  for library in libLLVM libclang-cpp; do
+    trees=("$1/optimized/lib" "$1/optimized/tools/polly/lib")
+    [[ "$library" == libLLVM ]] || trees=("$1/optimized/tools/clang/lib")
+    find "${trees[@]}" -name '*.o' | sort | while read -r file; do
+      # The others are written in assembly.
+      if [[ "$(head -c 2 "$file")" == BC ]]; then
+        "$LLVM/bin/llvm-lto2" dump-symtab "$file"
+      else
+        echo "not of bitcode: $file" >&2
+      fi
+    done | awk '$1 ~ /^[DHP]-[-CWIOTX]+$/ { print $1, $2 }' | LC_ALL=C sort | uniq -c \
+      > "$2/$library.txt"
+    wc -l "$2/$library.txt"
+  done
+}
+
+testers() { # <work> <directory>
+  local file
+  measured "$1" build-testers ninja -C "$1/optimized" libclang c-index-test
+  mkdir -p "$2/bin" "$2/lib"
+  cp "$1/optimized/bin/c-index-test" "$2/bin/"
+  file=$("$LLVM/bin/llvm-readelf" -d "$2/bin/c-index-test" | grep -oE 'libclang-20\.so[.0-9]*')
+  cp -L "$1/optimized/lib/$file" "$2/lib/"
+  "$LLVM/bin/llvm-strip" --strip-unneeded "$2/bin/c-index-test" "$2/lib/$file"
+}
+
+command="${1:?usage: llvm_pgo.sh prepare | sources|configure|foretell|build|train|package|symbols|testers <work> ...}"
 shift
 case "$command" in
-  prepare | sources | configure | foretell | build | train | package) "$command" "$@" ;;
+  prepare | sources | configure | foretell | build | train | package | symbols | testers)
+    "$command" "$@"
+    ;;
   *) echo "llvm_pgo: unknown command $command" >&2; exit 2 ;;
 esac
