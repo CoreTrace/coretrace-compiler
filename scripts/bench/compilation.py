@@ -39,6 +39,8 @@ The first --bench is the reference; each campaign writes its runs under DIR/<cam
       of each --clang on the same -cc1 jobs
   b7b-lib  the same builds under compilerlib, at 1 and 2 threads: one --bench linked with each
   b9-consumers  the same again, for our own build of LLVM (scripts/bench/llvm_pgo.sh)
+  b9-peak  the same at 1 thread only, with many repetitions, for a peak that two runs of one build
+      place 49 MiB apart: SQLite's
 
 The configurations rotate from one repetition to the next. Past the deadline, no run starts.
 Except for b1, the command then fails if the results are not whole, and keeps them: a run or a
@@ -66,7 +68,7 @@ from pathlib import Path
 MODES = ["file", "bitcode", "module"]
 # b6: as many as its configurations, so that each runs once at each place of the rotation.
 DEFAULT_REPS = {"b0": 6, "b1": 6, "b2": 6, "b3": 3, "b4": 6, "b5": 3, "b6": 10, "b7a": 10,
-                "b7b-clang": 10, "b7b-lib": 8, "b9-consumers": 8}
+                "b7b-clang": 10, "b7b-lib": 8, "b9-consumers": 8, "b9-peak": 120}
 FIXED_KINDS = ["driver", "cc1", "compile-file", "compile-bitcode", "compile-module",
                "spawn-true", "spawn-cc1", "spawn-driver"]
 ONE_SHOT_KINDS = ["compile-file", "compile-bitcode", "compile-module", "spawn-driver"]
@@ -223,9 +225,10 @@ def campaign_configs(campaign, benches, clangs=()):
     if campaign == "b7b-clang":
         return at_threads([("clang of " + name, reference, ["--mode", "process", "--clang", path])
                            for name, path in clangs])
-    if campaign in ("b7b-lib", "b9-consumers"):
-        return at_threads([("compilerlib on " + name, path, ["--mode", "file"])
-                           for name, path in benches])
+    if campaign in ("b7b-lib", "b9-consumers", "b9-peak"):
+        configs = at_threads([("compilerlib on " + name, path, ["--mode", "file"])
+                              for name, path in benches])
+        return configs[:len(benches)] if campaign == "b9-peak" else configs
     raise SystemExit("unknown campaign " + campaign)
 
 
@@ -513,7 +516,7 @@ MEASURES = {
     "b7b-clang": [LOAD, CPU, *KERNEL, ("process", "largest process (MiB)", 1, 0)],
     "b7b-lib": [LOAD, CPU, *KERNEL, *MEMORY],
 }
-MEASURES["b9-consumers"] = MEASURES["b7b-lib"]
+MEASURES["b9-consumers"] = MEASURES["b9-peak"] = MEASURES["b7b-lib"]
 
 
 def summary(values):

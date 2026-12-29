@@ -237,6 +237,13 @@ class Campaign(unittest.TestCase):
                          compilation.campaign_configs("b7b-lib", benches))
         self.assertEqual(compilation.MEASURES["b9-consumers"], compilation.MEASURES["b7b-lib"])
 
+    def test_the_campaign_of_a_peak_runs_each_build_at_one_thread(self):
+        benches = [("apt", "/b/apt"), ("coretrace", "/b/coretrace")]
+        self.assertEqual(compilation.campaign_configs("b9-peak", benches), [
+            ("compilerlib on apt, 1 thread", "/b/apt", ["--mode", "file", "--jobs", "1"]),
+            ("compilerlib on coretrace, 1 thread", "/b/coretrace",
+             ["--mode", "file", "--jobs", "1"])])
+
     def test_the_corpus_of_catch2_is_the_sources_of_its_library(self):
         root = self.directory / "catch2"
         root.mkdir()
