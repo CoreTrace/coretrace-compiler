@@ -77,8 +77,9 @@ lookup() {
     programs=$((programs + 1))
     for side in "$LLVM" "$BUILD"; do
       # Their other libraries may not be here: those are missing on both sides.
-      LD_LIBRARY_PATH="$side/lib" ldd -r "$file" 2>&1 | grep -oE '(undefined )?symbol:? [^ ,]+' |
-        sort -u > "$SCRATCH/missing-$(basename "$side")"
+      LD_LIBRARY_PATH="$side/lib" ldd -r "$file" 2>&1 |
+        { grep -oE '(undefined )?symbol:? [^ ,]+' || true; } | sort -u \
+        > "$SCRATCH/missing-$(basename "$side")"
     done
     if ! cmp -s "$SCRATCH/missing-$(basename "$LLVM")" "$SCRATCH/missing-$(basename "$BUILD")"; then
       missing+=("$(basename "$file")")
