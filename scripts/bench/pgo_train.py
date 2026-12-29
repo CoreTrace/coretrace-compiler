@@ -4,14 +4,15 @@
 
   pgo_train.py fetch --sources DIR
   pgo_train.py train --clang PATH --sources DIR --out DIR [--llvm-build DIR] [--jobs N]
-                     [--profdata PATH] [--every N]
+                     [--resource-dir DIR] [--profdata PATH] [--every N]
 
 fetch downloads the projects below into DIR/<project>, and checks their digests; DIR/llvm is the
 caller's: the LLVM being built, whose generated headers are in --llvm-build. train compiles their
 sources, as many at once as --jobs, in the ways below, one after the other. With --profdata, the
 clang is the instrumented one: each way's counters are merged apart, for their weight, then
 together, as they are, in llvm.profdata. Without it, the command only tells whether everything
-compiles. --every N takes one source in N, for a try. The command fails if one does not compile.
+compiles. --resource-dir gives the headers of Clang, for one that lacks those of the sanitizers.
+--every N takes one source in N, for a try. The command fails if one does not compile.
 
 The profile should serve any user of Clang's libraries, so the projects are of several kinds, two
 in C and three in C++, and none is one that the campaigns measure: neither
@@ -124,6 +125,9 @@ def train(options):
                   for file in found]
     facts = {"sources": counts, "ways": {}}
     failures = []
+    clang = [options.clang]
+    if options.resource_dir:
+        clang += ["-resource-dir", options.resource_dir]
 
     def compile_one(command, directory, output, profiles):
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -143,9 +147,9 @@ def train(options):
         chosen = units[::share]
         with ThreadPoolExecutor(options.jobs) as pool:
             for directory, file, arguments, output in chosen:
-                command = [options.clang, *arguments, *more, "-w", "-c", file]
+                command = [*clang, *arguments, *more, "-w", "-c", file]
                 if way == "read again":
-                    command = [options.clang, *more, "-w", "-c", str(output.with_suffix(".bc"))]
+                    command = [*clang, *more, "-w", "-c", str(output.with_suffix(".bc"))]
                 pool.submit(compile_one, command, directory,
                             output.with_suffix(".bc") if way == "bitcode" else output, profiles)
         facts["ways"][way] = {"compilations": len(chosen),
@@ -177,6 +181,7 @@ def main():
     parser.add_argument("--sources", required=True)
     parser.add_argument("--clang")
     parser.add_argument("--llvm-build", default="")
+    parser.add_argument("--resource-dir", default="")
     parser.add_argument("--profdata", default="")
     parser.add_argument("--projects", help="for the tests: other projects, in JSON")
     parser.add_argument("--out")

@@ -212,8 +212,10 @@ train() { # <work>
   local work="$1"
   python3 -I -B "$HERE/pgo_train.py" fetch --sources "$work/training-sources"
   ln -sfn "$work/llvm-project" "$work/training-sources/llvm"
+  # The headers of Clang are those of the packages, the same: they have the sanitizers' as well.
   measured "$work" train python3 -I -B "$HERE/pgo_train.py" train \
     --clang "$work/instrumented/bin/clang" --profdata "$LLVM/bin/llvm-profdata" \
+    --resource-dir "$LLVM/lib/clang/20" \
     --sources "$work/training-sources" --llvm-build "$work/instrumented" --out "$work/training"
   "$LLVM/bin/llvm-profdata" show --topn=20 "$work/training/llvm.profdata" \
     > "$work/facts/profile.txt"

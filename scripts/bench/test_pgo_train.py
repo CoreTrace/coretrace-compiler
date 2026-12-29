@@ -92,6 +92,12 @@ class Training(unittest.TestCase):
         self.assertNotIn("_test.c", text)
         self.assertNotIn("other/a.c", text)
 
+    def test_every_compilation_reads_the_headers_of_clang_that_are_given(self):
+        self.train("--profdata", str(self.root / "llvm-profdata"), "--resource-dir", "/clang/20")
+        lines = (self.root / "out" / "llvm.profdata").read_text().splitlines()
+        self.assertEqual({line.split(" ")[:2] == ["-resource-dir", "/clang/20"] for line in lines},
+                         {True})
+
     def test_a_source_that_does_not_compile_fails(self):
         self.write("one", "lib/bad.c")
         ran = self.train("--profdata", str(self.root / "llvm-profdata"))
