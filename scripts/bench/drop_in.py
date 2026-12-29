@@ -238,15 +238,20 @@ def units_of(options):
 
 def compare_code(options, pool, problems):
     units = [(*unit, way) for unit in units_of(options) for way in WAYS]
+    # The same headers of Clang for both: the debug information names them from the root that they
+    # share with the source, if they do. The directory that each takes is one of its defaults.
+    headers = output_of([os.path.join(options.reference, "bin", "clang"),
+                         "-print-resource-dir"])[1].strip()
     with tempfile.TemporaryDirectory() as scratch:
         def compare(index):
             directory, file, arguments, way = units[index]
             texts = []
             for side, prefix in enumerate((options.reference, options.build)):
                 out = os.path.join(scratch, "%d-%d.s" % (index, side))
-                code, text = output_of([os.path.join(prefix, "bin", "clang"), *arguments,
-                                        *way.split(), "-w", "-fno-verbose-asm", "-S", file, "-o",
-                                        out], cwd=directory)
+                code, text = output_of([
+                    os.path.join(prefix, "bin", "clang"), *arguments, *way.split(), "-w",
+                    "-fno-verbose-asm", "-resource-dir", headers, "-S", file, "-o", out],
+                    cwd=directory)
                 if code != 0:
                     return "%s, %s: %s" % (file, way, text[-300:])
                 texts.append(without_names(Path(out).read_text(errors="replace"), prefix))

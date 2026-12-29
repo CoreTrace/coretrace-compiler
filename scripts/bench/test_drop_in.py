@@ -39,8 +39,13 @@ CLANG = """#!/usr/bin/env python3
 import os, sys
 here = os.path.dirname(os.path.realpath(sys.argv[0]))
 other = open(here + "/OTHER").read()
-if "-S" in sys.argv:
+if sys.argv[1:] == ["-print-resource-dir"]:
+    print(os.path.dirname(here) + "/lib/clang/20")
+elif "-S" in sys.argv:
+    given = "-resource-dir" in sys.argv and sys.argv[sys.argv.index("-resource-dir") + 1]
     text = '\\t.ident "Vendor%s clang version 20.1.8 (x)"\\n\\tret\\n' % other
+    # It names a directory from the root that it shares with the source: not a whole path.
+    text += "\\t.file %s\\n" % (given or os.path.dirname(here) + "/lib/clang/20").split("/")[-4]
     if "-fno-verbose-asm" not in sys.argv:
         text += "# string offset=%d\\n" % (len(here) + ("new" in here))
     if other == "code" and "-O2" in sys.argv:
@@ -108,7 +113,8 @@ class DropIn(unittest.TestCase):
         self.assertEqual(found["libraries"]["libLLVM.so.20.1"]["glibc"], ["2.34", "2.34"])
         self.assertEqual(found["programs"], {"checked": 2, "undefined": {}, "other": []})
         self.assertEqual(found["defaults"]["different"], {})
-        # Its name in the version is not a difference, nor what follows from its length.
+        # Its name in the version is not a difference, nor what follows from its length, nor the
+        # place of its headers, which are the same.
         self.assertEqual(found["code"], {"compared": len(drop_in.WAYS), "different": []})
 
     def test_a_program_of_the_users_is_only_looked_up(self):
