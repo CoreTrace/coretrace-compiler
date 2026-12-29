@@ -152,6 +152,23 @@ functions_of() { # <file>
   rm -f "$table" "$table.xz"
 }
 
+# The tables that the loader reads whole when a program starts, packed (RELR) or not, and the
+# newest glibc that a file asks for, with the mark of those that can read the packed one.
+loading_of() { # <file>
+  "$TOOLS/llvm-readelf" -dVW "$1" | awk '
+    $2 ~ /^\((RELASZ|PLTRELSZ|RELRSZ|RELACOUNT)\)$/ { of[$2] = $3 }
+    match($0, /Name: GLIBC_[A-Z0-9_.]+/) {
+      name = substr($0, RSTART + 12, RLENGTH - 12)
+      if (name !~ /^[0-9]/) mark = " and GLIBC_" name
+      else if (split(name, part, ".") && part[2] + 0 > newest) newest = part[2] + 0
+    }
+    END {
+      printf "relocations: %d bytes, %d of them for relative ones; %d bytes of packed ones; ",
+        of["(RELASZ)"] + of["(PLTRELSZ)"], of["(RELACOUNT)"] * 24, of["(RELRSZ)"]
+      print "asks for GLIBC_2." newest mark
+    }'
+}
+
 describe() { # <name> <prefix>
   local prefix file needed profile member work functions promoted
   prefix=$(readlink -f "$2")
@@ -173,6 +190,7 @@ describe() { # <name> <prefix>
     echo "$(basename "$file"): $(stat -c %s "$file") bytes, $promoted," \
       "$("$TOOLS/llvm-readelf" -SW "$file" | grep -q '\.note\.bolt_info' &&
         echo 'rewritten by BOLT' || echo 'no mark of BOLT'); needs $needed"
+    echo "  $(loading_of "$file")"
   done
   if [[ -s "$prefix/lib/libclangLex.a" ]]; then
     work=$(mktemp -d)
