@@ -712,7 +712,9 @@ jobs:
     - name: Use our build beside the packages, then without them
       if: ${{ !cancelled() && matrix.campaign == 'b9-check' }}
       run: |
-        dpkg --verify libllvm20 libclang-cpp20 clang-20 llvm-20-dev
+        # It exits with 0 whatever it finds. The images of the runners leave manuals out.
+        changed() { dpkg --verify libllvm20 libclang-cpp20 clang-20 llvm-20-dev | grep -v ^missing; }
+        if changed; then exit 1; fi
         read -ra options < /work/analyzer-options.txt
         analyze=(/work/programs/apt/stack_usage_analyzer "${options[@]}"
           --compdb=/work/corpus/lua.json --jobs=2 --format=json)
@@ -735,7 +737,7 @@ jobs:
           cmp /work/out/beside/packages.json "/work/out/beside/$way.json"
           echo "$way: the same report, $(stat -c %s "/work/out/beside/$way.json") bytes"
         done | tee /work/out/beside.txt
-        dpkg --verify libllvm20 libclang-cpp20 clang-20 llvm-20-dev
+        if changed; then exit 1; fi
 
     - name: Look at every symbol that is gone, and have other programs use what is there
       if: matrix.campaign == 'b9-abi'
