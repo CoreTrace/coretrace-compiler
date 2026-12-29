@@ -12,6 +12,7 @@
 #   coretrace   our own, what llvm_pgo.sh packages, in $CORETRACE_LLVM: a profile and ThinLTO. It is
 #               apt.llvm.org's with its two shared libraries and its clang replaced; the headers,
 #               CMake's packages and every other program are the same files
+#   before      the same from $CORETRACE_LLVM_BEFORE, to compare two of ours
 #
 #   llvm_builds.sh unpack <directory> <name>...   gives <directory>/<name>/{bin,include,lib...}
 #   llvm_builds.sh describe <name> <prefix>       says how a build was made, from its files alone
@@ -82,7 +83,7 @@ unpack_packages() { # <directory> <name> <base url> <package and digest>...
 }
 
 unpack() { # <directory> <name>
-  local prefix="$1/$2" archive digest package file link
+  local prefix="$1/$2" archive digest package file link from
   case "$2" in
     almalinux) unpack_packages "$1" "$2" "$ALMALINUX" "${ALMALINUX_PACKAGES[@]}" ;;
     fedora) unpack_packages "$1" "$2" "$FEDORA" "${FEDORA_PACKAGES[@]}" ;;
@@ -116,7 +117,7 @@ unpack() { # <directory> <name>
       sed -i -E "/INTERFACE_LINK_LIBRARIES/s/([\";])LLVM\"/\1$package\"/" \
         "$prefix/lib/cmake/clang/ClangTargets.cmake"
       ;;
-    coretrace)
+    coretrace | before)
       cp -rs /usr/lib/llvm-20/. "$prefix"
       # CMake finds the libraries from the place of its packages: copies, not links.
       rm -rf "$prefix/lib/cmake"
@@ -129,8 +130,10 @@ unpack() { # <directory> <name>
         done
         rm "$prefix/$file"
       done
-      cp "${CORETRACE_LLVM:?}"/lib/*.so.20.1 "$prefix/lib/"
-      cp "$CORETRACE_LLVM/bin/clang-20" "$prefix/bin/clang"
+      from="${CORETRACE_LLVM:?}"
+      [[ "$2" == coretrace ]] || from="${CORETRACE_LLVM_BEFORE:?}"
+      cp "$from"/lib/*.so.20.1 "$prefix/lib/"
+      cp "$from/bin/clang-20" "$prefix/bin/clang"
       chmod +x "$prefix/bin/clang"
       ;;
     *) echo "llvm_builds: unknown build $2" >&2; return 2 ;;
