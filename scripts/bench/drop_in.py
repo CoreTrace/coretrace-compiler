@@ -106,6 +106,9 @@ def needs_of(tools, library):
     versions = collections.defaultdict(list)
     for family, version in re.findall(r"Name: (GLIBC|GLIBCXX|CXXABI|GCC)_([\d.]+)", text):
         versions[family].append(version)
+    if "Name: GLIBC_ABI_DT_RELR" in text:
+        # The mark of the first glibc that reads packed relocations, and of all those after it.
+        versions["GLIBC"].append("2.36")
     return {"name": re.findall(r"soname: \[(.*)\]", text),
             "libraries": sorted(re.findall(r"NEEDED.*\[(.*)\]", text)),
             "versions": {family: max(found, key=number) for family, found in versions.items()}}

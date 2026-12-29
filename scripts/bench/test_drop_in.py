@@ -155,6 +155,18 @@ class DropIn(unittest.TestCase):
         self.assertEqual(ran.returncode, 1, ran.stdout)
         self.assertEqual(found["libraries"]["libLLVM.so.20.1"]["glibc"], ["2.34", "2.40"])
 
+    def test_packed_relocations_ask_for_the_glibc_that_reads_them(self):
+        packed = "Name: GLIBC_ABI_DT_RELR\n"
+        self.library("new", SYMBOLS, ELF + packed)
+        ran, found = self.check()
+        self.assertEqual(ran.returncode, 1, ran.stdout)
+        self.assertEqual(found["libraries"]["libLLVM.so.20.1"]["glibc"], ["2.34", "2.36"])
+        for build, more in (("apt", ""), ("new", packed)):
+            self.library(build, SYMBOLS, ELF + "Name: GLIBC_2.38\n" + more)
+        ran, found = self.check()
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        self.assertEqual(found["libraries"]["libLLVM.so.20.1"]["glibc"], ["2.38", "2.38"])
+
     def test_other_defaults_fail(self):
         self.write("new/bin/OTHER", "defaults")
         ran, found = self.check()
