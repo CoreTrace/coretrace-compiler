@@ -248,6 +248,8 @@ jobs:
       run: |
         (cd /work/profile && sed 's|/work/|./|' facts/profile-digest.txt | sha256sum -c -)
         scripts/bench/llvm_pgo.sh configure /work optimized /work/profile/training/llvm.profdata
+        # The targets of the step that checks the build, known before the hours it takes.
+        ninja -C /work/optimized -n libclang c-index-test > /dev/null
         scripts/bench/llvm_pgo.sh build /work optimized
         scripts/bench/llvm_pgo.sh package /work /work/package
 
@@ -265,6 +267,21 @@ jobs:
       with:
         name: llvm-build-${{ matrix.copy }}
         path: /work/package
+        retention-days: 90
+
+    # What the package is checked with, once it is kept: it takes nothing from here.
+    - name: Tell the symbols of its modules, and build the tools of a test
+      if: matrix.copy == 1
+      run: |
+        scripts/bench/llvm_pgo.sh symbols /work /work/testers/symbols
+        scripts/bench/llvm_pgo.sh testers /work /work/testers
+
+    - name: Keep what checks the build
+      if: matrix.copy == 1
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-testers
+        path: /work/testers
         retention-days: 90
 
   compilation:
