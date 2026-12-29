@@ -31,6 +31,14 @@
 #                        Decided before any measure: ours is as fast as Fedora's if the interval of
 #                        their difference holds 0, is below it, or starts within what separates the
 #                        two runs of Fedora's; its peak must stay under 5 % above apt.llvm.org's
+#   b9-peak              SQLite's peak, which jumps by 49 MiB between two runs of one build: at 1
+#                        thread, 120 times
+#   b9-abi               what programs nobody tried could miss in our build: every symbol that is
+#                        gone, every header of LLVM and Clang, and programs made by others
+#   b9-homogeneous       Clang's tests with every program that reads or writes a precompiled header
+#                        from our build, where b9-upstream has those of apt.llvm.org's packages
+#   With `llvm_before`, b9, b9-docker, b9-consumers and b9-peak also measure that earlier build of
+#   ours: what changed between the two is then compared on one machine
 # Every result, the corpora and the machine's description are kept as the job's artifact.
 #
 # On demand with the suite `llvm`: an LLVM 20.1.8 of our own for those campaigns, as
@@ -48,7 +56,7 @@ on:
         options: [instrumentation, compilation, llvm]
         default: instrumentation
       campaigns:
-        description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang, b7b-lib, b8a-check, b8a, b8a-docker, b8a-cold, b9-check, b9-upstream, b9, b9-docker, b9-consumers'
+        description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang, b7b-lib, b8a-check, b8a, b8a-docker, b8a-cold, b9-check, b9-upstream, b9-homogeneous, b9-abi, b9, b9-docker, b9-consumers, b9-peak'
         default: '["b0", "b1", "b2", "b3", "b4", "b5"]'
       repetitions:
         description: "compilation: repetitions of each measure, 0 for each campaign's own"
@@ -59,6 +67,9 @@ on:
         default: false
       llvm_run:
         description: 'compilation: for b9, the run of the suite llvm whose build is measured; llvm: a run whose profile serves again'
+        default: ''
+      llvm_before:
+        description: 'compilation: for b9, the run of an earlier build of ours, measured beside it'
         default: ''
   pull_request:
     branches: [ main ]
@@ -307,6 +318,8 @@ jobs:
       CATCH2_SHA: 2b60af89e23d28eefc081bc930831ee9d45ea58b
       LLVM_CMAKE: /usr/lib/llvm-20/lib/cmake
       CORETRACE_LLVM: /work/coretrace-llvm
+      CORETRACE_LLVM_BEFORE: /work/coretrace-llvm-before
+      LLVM_BEFORE: ${{ inputs.llvm_before }}
     defaults:
       run:
         shell: bash
@@ -334,7 +347,7 @@ jobs:
         [[ "$CAMPAIGN" == b8a* || "$CAMPAIGN" == b9* ]] &&
           sudo apt-get install -y libarchive-tools patchelf xz-utils
         # The more programs are linked with the libraries, the more b9-check tries.
-        [[ "$CAMPAIGN" == b9-check || "$CAMPAIGN" == b9-upstream ]] &&
+        [[ "$CAMPAIGN" == b9-check || "$CAMPAIGN" == b9-upstream || "$CAMPAIGN" == b9-homogeneous ]] &&
           packages+=(clang-tools-20 clang-tidy-20 clangd-20 lldb-20 lld-20 llvm-20-tools
             libclang1-20 libclang-rt-20-dev)
         [[ "$CAMPAIGN" == b7a-check ]] && packages+=(clang-tools-20)
@@ -358,7 +371,8 @@ jobs:
         done
         echo "$versions" > /work/versions.txt
         case "$CAMPAIGN" in
-          b1 | b8a* | b9 | b9-docker | b9-upstream) corpora= ;;
+          b1 | b8a* | b9 | b9-docker | b9-upstream | b9-homogeneous | b9-abi) corpora= ;;
+          b9-peak) corpora=sqlite ;;
           b9-*) corpora="lua sqlite catch2" ;;
           b4) corpora="lua analyzer" ;;
           b6 | b7a*) corpora=analyzer ;;
@@ -368,7 +382,7 @@ jobs:
         # The builds of LLVM have a target and a code model of their own when none is asked for:
         # they get those of apt.llvm.org's.
         arguments=()
-        if [[ "$CAMPAIGN" == b7b* || "$CAMPAIGN" == b9-consumers ]]; then
+        if [[ "$CAMPAIGN" == b7b* || "$CAMPAIGN" == b9-consumers || "$CAMPAIGN" == b9-peak ]]; then
           arguments=(--argument=--target=x86_64-pc-linux-gnu --argument=-fPIE)
         fi
         if [[ " $corpora " == *" lua "* ]]; then
@@ -493,6 +507,24 @@ jobs:
         run-id: ${{ inputs.llvm_run }}
         github-token: ${{ github.token }}
 
+    - name: Get what checks it
+      if: matrix.campaign == 'b9-abi' || matrix.campaign == 'b9-homogeneous'
+      uses: actions/download-artifact@v4
+      with:
+        name: llvm-testers
+        path: /work/testers
+        run-id: ${{ inputs.llvm_run }}
+        github-token: ${{ github.token }}
+
+    - name: Get the earlier build of ours
+      if: startsWith(matrix.campaign, 'b9') && inputs.llvm_before != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: llvm-build-1
+        path: ${{ env.CORETRACE_LLVM_BEFORE }}
+        run-id: ${{ inputs.llvm_before }}
+        github-token: ${{ github.token }}
+
     - name: Unpack the other builds of LLVM 20.1.8
       if: startsWith(matrix.campaign, 'b7b') || startsWith(matrix.campaign, 'b8a') || startsWith(matrix.campaign, 'b9')
       run: |
@@ -501,8 +533,9 @@ jobs:
         case "$CAMPAIGN" in
           b7b-lib) builds="apt-static almalinux fedora llvm.org" ;;
           b8a*) builds=fedora ;;
-          b9-check | b9-upstream) builds=coretrace ;;
-          b9*) builds="fedora coretrace" ;;
+          b9-check | b9-upstream | b9-homogeneous | b9-abi) builds=coretrace ;;
+          b9-peak) builds="${LLVM_BEFORE:+before }coretrace" ;;
+          b9*) builds="fedora ${LLVM_BEFORE:+before }coretrace" ;;
           *) builds="almalinux fedora llvm.org" ;;
         esac
         echo "$builds" > /work/other-builds.txt
@@ -518,7 +551,7 @@ jobs:
     # of the LLVM project are linked with ThinLTO, by its own clang and lld, and need its libc++,
     # with its ABI library, and Polly: its CMake packages name neither.
     - name: Build the measuring program with each build of LLVM
-      if: matrix.campaign == 'b7b-lib' || startsWith(matrix.campaign, 'b8a') || (startsWith(matrix.campaign, 'b9') && matrix.campaign != 'b9-upstream')
+      if: matrix.campaign == 'b7b-lib' || startsWith(matrix.campaign, 'b8a') || (startsWith(matrix.campaign, 'b9') && !contains(fromJSON('["b9-upstream", "b9-homogeneous", "b9-abi"]'), matrix.campaign))
       run: |
         mv /work/build/v0.14.0 /work/build/apt
         for build in $(cat /work/other-builds.txt); do
@@ -674,10 +707,57 @@ jobs:
           --compdb /work/corpus/catch2.json || failed=1
         exit "$failed"
 
+    # The program linked with apt.llvm.org's libraries, in the image of Ubuntu 24.04 with what our
+    # libraries need and no package of LLVM: only our directory is named, and nothing is replaced.
+    - name: Use our build beside the packages, then without them
+      if: ${{ !cancelled() && matrix.campaign == 'b9-check' }}
+      run: |
+        dpkg --verify libllvm20 libclang-cpp20 clang-20 llvm-20-dev
+        read -ra options < /work/analyzer-options.txt
+        analyze=(/work/programs/apt/stack_usage_analyzer "${options[@]}"
+          --compdb=/work/corpus/lua.json --jobs=2 --format=json)
+        mkdir -p /work/out/beside
+        taken() { ldd /work/programs/apt/stack_usage_analyzer | grep -E 'libLLVM|libclang-cpp'; }
+        taken | tee /work/out/beside/by-default.txt
+        test "$(grep -c '/work/' /work/out/beside/by-default.txt)" = 0
+        LD_LIBRARY_PATH=$CORETRACE_LLVM/lib taken | tee /work/out/beside/on-demand.txt
+        test "$(grep -c "$CORETRACE_LLVM/lib" /work/out/beside/on-demand.txt)" = 2
+        "${analyze[@]}" > /work/out/beside/packages.json
+        LD_LIBRARY_PATH=$CORETRACE_LLVM/lib "${analyze[@]}" > /work/out/beside/beside.json
+        docker run --rm -v /work:/work:ro -v /usr/lib/llvm-20/lib/clang:/usr/lib/llvm-20/lib/clang:ro \
+          -e LD_LIBRARY_PATH="$CORETRACE_LLVM/lib" \
+          ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a bash -c '
+            { apt-get update && apt-get install -y --no-install-recommends libc6-dev \
+              libstdc++-13-dev libedit2 libxml2 libffi8 zlib1g libzstd1 libz3-4; } > /dev/null
+            if dpkg-query -W "*llvm*" "*clang*" 2> /dev/null | grep -P "\t."; then exit 1; fi
+            "$@"' bash "${analyze[@]}" > /work/out/beside/alone.json
+        for way in beside alone; do
+          cmp /work/out/beside/packages.json "/work/out/beside/$way.json"
+          echo "$way: the same report, $(stat -c %s "/work/out/beside/$way.json") bytes"
+        done | tee /work/out/beside.txt
+        dpkg --verify libllvm20 libclang-cpp20 clang-20 llvm-20-dev
+
+    - name: Look at every symbol that is gone, and have other programs use what is there
+      if: matrix.campaign == 'b9-abi'
+      run: |
+        failed=0
+        sudo scripts/bench/clients.sh install | tail -9 | tee /work/out/clients-packages.txt
+        scripts/bench/clients.sh compare /work/llvm/coretrace /work/out/clients || failed=1
+        read -ra flags <<< "$(/usr/lib/llvm-20/bin/llvm-config --cxxflags)"
+        /usr/lib/llvm-20/bin/clang++ "${flags[@]}" -O2 -fPIC -shared -w \
+          bench/clients/templates.cpp -o /work/templates.so
+        python3 -B scripts/bench/lost_symbols.py --reference /usr/lib/llvm-20 \
+          --build /work/llvm/coretrace --modules /work/testers/symbols \
+          --include /usr/lib/llvm-20/include --templates /work/templates.so \
+          --out /work/out/lost-symbols || failed=1
+        exit "$failed"
+
     # The tests are those of the sources that both were built from. One that fails on both needs a
     # file of the build tree: what counts is that no test gives another result.
+    # In b9-homogeneous, Clang's alone, and our build also has its own clang, c-index-test and
+    # libclang.
     - name: Run the tests of LLVM and Clang on both libraries
-      if: matrix.campaign == 'b9-upstream'
+      if: matrix.campaign == 'b9-upstream' || matrix.campaign == 'b9-homogeneous'
       run: |
         scripts/bench/llvm_pgo.sh sources /work/tests
         tree=/work/tests/build
@@ -689,11 +769,29 @@ jobs:
           -DLLVM_DEFAULT_TARGET_TRIPLE=x86_64-pc-linux-gnu > /work/out/configure-tests.log
         cp -rs --update=none /usr/lib/llvm-20/bin/. "$tree/bin/"
         suites=("$tree/test" "$tree/tools/clang/test")
+        [[ "$CAMPAIGN" == b9-homogeneous ]] && suites=("$tree/tools/clang/test")
         limit=()
         [[ "$REDUCED" == true ]] && limit=(--num-shards 40 --run-shard 1)
         for build in apt coretrace; do
           libraries=/usr/lib/llvm-20/lib
           [[ "$build" == coretrace ]] && libraries=/work/llvm/coretrace/lib
+          if [[ "$CAMPAIGN-$build" == b9-homogeneous-coretrace ]]; then
+            cp --remove-destination /work/testers/bin/c-index-test /work/llvm/coretrace/bin/
+            cp --remove-destination /work/testers/lib/* /work/llvm/coretrace/lib/
+            chmod +x /work/llvm/coretrace/bin/c-index-test
+            for program in "$tree"/bin/*; do
+              case "$(readlink -f "$program")" in
+                "$(readlink -f /usr/lib/llvm-20/bin/clang)") ours=clang ;;
+                "$(readlink -f /usr/lib/llvm-20/bin/c-index-test)") ours=c-index-test ;;
+                *) continue ;;
+              esac
+              ln -sfn "/work/llvm/coretrace/bin/$ours" "$program"
+              echo "$(basename "$program") is $(readlink -f "$program")"
+            done
+            LD_LIBRARY_PATH=$libraries "$tree/bin/clang" --version | head -1
+            test "$(LD_LIBRARY_PATH=$libraries ldd "$tree/bin/c-index-test" |
+              grep -cE "lib(LLVM|clang-cpp|clang-20)\\.so\\S* => $libraries/")" = 3
+          fi
           LD_LIBRARY_PATH=$libraries "$tree/bin/opt" --version | grep 'LLVM version'
           start=$(date +%s)
           LD_LIBRARY_PATH=$libraries "$tree/bin/llvm-lit" -q --order=lexical "${limit[@]}" \
@@ -739,8 +837,14 @@ jobs:
         # Each of the configurations is once at each place, or twice.
         repetitions=8
         measure=(--threads 2)
-        [[ "$CAMPAIGN" == b9* ]] && measure+=(--no-headers --build
-          "fedora again=/work/programs/fedora" --build coretrace=/work/programs/coretrace)
+        if [[ "$CAMPAIGN" == b9* ]]; then
+          measure+=(--no-headers --build "fedora again=/work/programs/fedora")
+          if [[ -n "$LLVM_BEFORE" ]]; then
+            measure+=(--build before=/work/programs/before)
+            repetitions=10
+          fi
+          measure+=(--build coretrace=/work/programs/coretrace)
+        fi
         case "$CAMPAIGN" in
           b8a) measure=(--threads 1,2) ;;
           b8a-docker | b9-docker) corpus=docker; options+=(--compdb-fast) ;;
@@ -758,7 +862,7 @@ jobs:
     # The configurations rotate from one repetition to the next. Past the deadline, no run
     # starts. The step fails when the results are not whole; the next ones keep them all the same.
     - name: Measure
-      if: matrix.campaign != 'b7a-check' && !startsWith(matrix.campaign, 'b8a') && (!startsWith(matrix.campaign, 'b9') || matrix.campaign == 'b9-consumers')
+      if: matrix.campaign != 'b7a-check' && !startsWith(matrix.campaign, 'b8a') && (!startsWith(matrix.campaign, 'b9') || matrix.campaign == 'b9-consumers' || matrix.campaign == 'b9-peak')
       timeout-minutes: 315
       run: |
         args=(--campaign "$CAMPAIGN" --out /work/out --deadline-min 300)
@@ -796,8 +900,10 @@ jobs:
           cat /work/out/{pch-plan,llvm-builds}.txt 2>/dev/null | sed 's/^/    /' || true
           sed 's/^/    /' /work/out/cost-of-the-measure.txt 2>/dev/null || true
           cat /work/out/tests.{txt,diff} 2>/dev/null | head -100 | sed 's/^/    /' || true
+          cat /work/out/{beside,clients-packages,clients/clients}.txt 2>/dev/null |
+            sed 's/^/    /' || true
           for table in check/{traps,costs,check,analyses} builds identity/identity \
-            drop-in/drop_in b8a{,-docker,-cold}/report b9{,-docker}/report; do
+            drop-in/drop_in lost-symbols/lost_symbols b8a{,-docker,-cold}/report b9{,-docker}/report; do
             if [[ -f "/work/out/$table.md" ]]; then
               printf '\n#### %s\n\n' "$table"
               cat "/work/out/$table.md"
