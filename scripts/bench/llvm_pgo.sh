@@ -27,6 +27,9 @@
 # Polly, optional dependencies, names of the libraries. What differs:
 #   the profile and ThinLTO, which are the point
 #   the linker: lld, where apt.llvm.org has GNU gold; ThinLTO needs one of LLVM's
+#   the relative relocations are packed (DT_RELR), as Fedora's: a loader reads the whole table when
+#     a program starts, and 14 of its 15 MiB are these. It takes glibc 2.36, and both libraries
+#     already ask for 2.38
 #   no debug information (-g0 for -g1): apt.llvm.org moves it to packages of its own
 #   the name of the vendor in clang's version, so that one build is not taken for the other
 #   only LLVM, Clang and Polly are configured: no other project is part of these files
@@ -89,6 +92,7 @@ configure() { # <work> instrumented|optimized [<profile>]
   export DEB_CFLAGS_MAINT_STRIP='-g -O2' DEB_CXXFLAGS_MAINT_STRIP='-g -O2'
   compiler="-Wno-unused-command-line-argument $(dpkg-buildflags --get CPPFLAGS)"
   linker="$(dpkg-buildflags --get LDFLAGS | sed 's/-Wl,-Bsymbolic-functions//') -Wl,--build-id"
+  linker+=" -Wl,-z,pack-relative-relocs"
   options=(
     -DCMAKE_BUILD_TYPE=RelWithDebInfo
     "-DCMAKE_C_FLAGS=$(dpkg-buildflags --get CFLAGS) $compiler"
