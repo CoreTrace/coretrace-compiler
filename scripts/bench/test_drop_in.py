@@ -44,8 +44,8 @@ if sys.argv[1:] == ["-print-resource-dir"]:
 elif "-S" in sys.argv:
     given = "-resource-dir" in sys.argv and sys.argv[sys.argv.index("-resource-dir") + 1]
     text = '\\t.ident "Vendor%s clang version 20.1.8 (x)"\\n\\tret\\n' % other
-    # It names a directory from the root that it shares with the source: not a whole path.
-    text += "\\t.file %s\\n" % (given or os.path.dirname(here) + "/lib/clang/20").split("/")[-4]
+    # Its own headers, from the root that they share with the source: not a whole path.
+    text += "\\t.file %s\\n" % (given or os.path.basename(os.path.dirname(here)))
     if "-fno-verbose-asm" not in sys.argv:
         text += "# string offset=%d\\n" % (len(here) + ("new" in here))
     if other == "code" and "-O2" in sys.argv:

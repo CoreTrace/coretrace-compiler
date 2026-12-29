@@ -73,11 +73,15 @@ def output_of(command, **more):
     return ran.returncode, ran.stdout
 
 
+def without_version(text):
+    return re.sub(r"\b(Ubuntu|CoreTrace) (?=LLVM version)", "", VERSION.sub("clang 20.1.8", text))
+
+
 def without_names(text, prefix):
     """The text without the version of clang, its directory and the names of temporary files."""
     for name in {prefix, os.path.realpath(prefix)}:
         text = text.replace(name, "<llvm>")
-    text = re.sub(r"\b(Ubuntu|CoreTrace) (?=LLVM version)", "", VERSION.sub("clang 20.1.8", text))
+    text = without_version(text)
     return re.sub(r"/tmp/[\w.-]+\.(o|s|bc)\b", r"/tmp/x.\1", text)
 
 
@@ -254,7 +258,7 @@ def compare_code(options, pool, problems):
                     cwd=directory)
                 if code != 0:
                     return "%s, %s: %s" % (file, way, text[-300:])
-                texts.append(without_names(Path(out).read_text(errors="replace"), prefix))
+                texts.append(without_version(Path(out).read_text(errors="replace")))
                 os.remove(out)
             return None if texts[0] == texts[1] else [file, way, first_difference(*texts)]
 
