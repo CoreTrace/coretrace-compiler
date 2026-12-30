@@ -5,6 +5,8 @@
 import hashlib
 import io
 import json
+import os
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -92,6 +94,53 @@ class Corpora(TemporaryDirectory):
                                          "command": "/usr/bin/c++ -c /c/a.cpp -o a.o"}]))
         with self.assertRaisesRegex(SystemExit, "/usr/bin/c.. -c /c/a.cpp -o a.o"):
             compile_time.half_of(database)
+
+
+class Revisions(TemporaryDirectory):
+    def git(self, *arguments):
+        # Not the user's own settings, such as signed commits.
+        return subprocess.run(["git", "-C", str(self.repository), "-c", "user.name=Tester",
+                               "-c", "user.email=tester@example.com", *arguments], check=True,
+                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}, text=True,
+                              stdout=subprocess.PIPE).stdout.strip()
+
+    def setUp(self):
+        super().setUp()
+        self.repository = self.root / "repository"
+        self.repository.mkdir()
+        self.git("init", "-q", "-b", "main")
+        (self.repository / ".gitignore").write_text("build/\n")
+        (self.repository / "a.cpp").write_text("first")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "first")
+        self.git("tag", "v1")
+        self.first = self.git("rev-parse", "HEAD")
+        (self.repository / "a.cpp").write_text("second")
+        self.git("commit", "-q", "-a", "-m", "second")
+        self.second = self.git("rev-parse", "HEAD")
+
+    def sources(self, name):
+        directory = self.root / "sources"
+        return directory, compile_time.sources_of(name, directory, self.repository)
+
+    def test_a_tag_gives_its_sources_and_its_full_commit(self):
+        directory, revision = self.sources("v1")
+        self.assertEqual((directory / "a.cpp").read_text(), "first")
+        self.assertEqual((revision["name"], revision["sha"], revision["modified"]),
+                         ("v1", self.first, []))
+
+    def test_a_shortened_commit_gives_the_full_one(self):
+        self.assertEqual(self.sources(self.first[:8])[1]["sha"], self.first)
+
+    def test_an_unknown_revision_is_refused_by_name(self):
+        for name in ("v9", "--output=x"):
+            with self.assertRaisesRegex(SystemExit, name + " is neither a revision"):
+                self.sources(name)
+
+    def test_the_repository_is_left_as_it_is(self):
+        before = self.git("status", "--porcelain"), self.git("worktree", "list")
+        self.sources("v1")
+        self.assertEqual((self.git("status", "--porcelain"), self.git("worktree", "list")), before)
 
 
 if __name__ == "__main__":

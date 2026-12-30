@@ -3,12 +3,16 @@
 """Compares two revisions of compilerlib: compilation time, memory, and what they give."""
 
 import hashlib
+import io
 import json
 import shlex
 import subprocess
 import sys
 import tarfile
 import zipfile
+from pathlib import Path
+
+REPOSITORY = Path(__file__).resolve().parents[2]
 
 
 # ---- Corpora ------------------------------------------------------------------------------------
@@ -74,3 +78,22 @@ def fetch_catch2(work, cmake=()):
     # Its sources look alike: half of them leaves the time for more repetitions.
     return {"origin": url, "digest": "commit " + commit,
             "units": half_of(build / "compile_commands.json")}
+
+
+# ---- Revisions ----------------------------------------------------------------------------------
+
+def git(repository, *arguments):
+    return subprocess.run(["git", "-C", str(repository), *arguments], check=True,
+                          stdout=subprocess.PIPE).stdout
+
+
+def sources_of(name, directory, repository=REPOSITORY):
+    """Writes the sources of a revision into the directory, and says which they are."""
+    try:
+        sha = git(repository, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                  name + "^{commit}").decode().strip()
+    except subprocess.CalledProcessError:
+        sys.exit(f"{name} is neither a revision of {repository} nor a directory of its sources")
+    with tarfile.open(fileobj=io.BytesIO(git(repository, "archive", sha))) as archive:
+        archive.extractall(directory, filter="data")
+    return {"name": name, "sha": sha, "modified": []}
