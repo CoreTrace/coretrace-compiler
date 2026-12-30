@@ -3,6 +3,8 @@
 """Compares two revisions of compilerlib: compilation time, memory, and what they give."""
 
 import hashlib
+import json
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -44,3 +46,31 @@ def fetch_sqlite(work):
         archive.extractall(work)
     return corpus(url, "sha256 " + digest, [work / "sqlite-amalgamation-3470200/sqlite3.c"],
                   ["-O2"])
+
+
+def half_of(database):
+    """One source in two of a compile database that CMake wrote, with its options."""
+    units = []
+    for entry in sorted(json.loads(database.read_text()), key=lambda entry: entry["file"])[::2]:
+        *options, output, _, compile_only, file = shlex.split(entry["command"])[1:]
+        if (output, compile_only, file) != ("-o", "-c", entry["file"]):
+            sys.exit("not a command as CMake writes them: " + entry["command"])
+        units.append({"file": file, "arguments": options})
+    return units
+
+
+def fetch_catch2(work, cmake=()):
+    url = "https://github.com/catchorg/Catch2.git"
+    commit = "2b60af89e23d28eefc081bc930831ee9d45ea58b"  # 3.8.1
+    sources, build = work / "catch2", work / "catch2-build"
+    subprocess.run(["git", "init", "-q", str(sources)], check=True)
+    subprocess.run(["git", "-C", str(sources), "fetch", "-q", "--depth", "1", url, commit],
+                   check=True)
+    subprocess.run(["git", "-C", str(sources), "checkout", "-q", "FETCH_HEAD"], check=True)
+    # Its sources need a header that CMake writes; none of them is compiled here.
+    subprocess.run(["cmake", "-S", str(sources), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
+                    "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "--no-warn-unused-cli", *cmake],
+                   check=True, stdout=subprocess.DEVNULL)
+    # Its sources look alike: half of them leaves the time for more repetitions.
+    return {"origin": url, "digest": "commit " + commit,
+            "units": half_of(build / "compile_commands.json")}

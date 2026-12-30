@@ -4,6 +4,7 @@
 
 import hashlib
 import io
+import json
 import tarfile
 import tempfile
 import unittest
@@ -74,6 +75,23 @@ class Corpora(TemporaryDirectory):
         self.assertEqual(corpus["units"][0]["arguments"], ["-O2"])
         url, digest, _ = download.call_args.args
         self.assertEqual((corpus["origin"], corpus["digest"]), (url, "sha256 " + digest))
+
+    def test_catch2_is_one_source_in_two_with_the_options_that_cmake_gives(self):
+        database = self.root / "compile_commands.json"
+        database.write_text(json.dumps([
+            {"file": f"/c/{name}.cpp",
+             "command": f"/usr/bin/c++ -I/c -DA='x y' -O3 -o o/{name}.o -c /c/{name}.cpp"}
+            for name in ("d", "b", "a", "c", "e")]))
+        self.assertEqual(compile_time.half_of(database), [
+            {"file": f"/c/{name}.cpp", "arguments": ["-I/c", "-DA=x y", "-O3"]}
+            for name in ("a", "c", "e")])
+
+    def test_a_command_of_another_shape_is_refused(self):
+        database = self.root / "compile_commands.json"
+        database.write_text(json.dumps([{"file": "/c/a.cpp",
+                                         "command": "/usr/bin/c++ -c /c/a.cpp -o a.o"}]))
+        with self.assertRaisesRegex(SystemExit, "/usr/bin/c.. -c /c/a.cpp -o a.o"):
+            compile_time.half_of(database)
 
 
 if __name__ == "__main__":
