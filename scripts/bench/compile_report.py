@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """What the runs of compile_time.py say: statistics, checks, comparisons and the report."""
 
+import itertools
 import statistics
+import subprocess
 
 # In percent. It helps to read the report and refuses nothing.
 MARGIN = 2.0
@@ -110,3 +112,37 @@ def problems(results):
             found[f"the revisions were not built with the same {key}: {base[key]}, "
                   f"{head[key]}"] = True
     return list(found)
+
+
+# ---- What the revisions give --------------------------------------------------------------------
+
+def first_difference(base, head):
+    """The first line where two texts differ, on each side, or None."""
+    for lines in itertools.zip_longest(base, head, fillvalue=""):
+        if lines[0] != lines[1]:
+            return [line[:300] for line in lines]
+    return None
+
+
+def text_of(*command):
+    """The lines of a module, without the first one, which names its file."""
+    ran = subprocess.run([str(argument) for argument in command], check=True, text=True,
+                         errors="replace", stdout=subprocess.PIPE)
+    return ran.stdout.splitlines()[1:]
+
+
+def compare_modules(tools, base, head):
+    """How the bitcodes of a source differ, with the first line that does:
+      same   the same bytes
+      debug  the same text once the debug information is removed
+      other  the rest. It may be code, or metadata that changes nothing in the program: only a
+             reader can tell. With no line, the same text is encoded otherwise."""
+    if base.read_bytes() == head.read_bytes():
+        return {"kind": "same", "first": None}
+    code = first_difference(*(text_of(tools / "opt", "-S", "-strip-debug", path, "-o", "-")
+                              for path in (base, head)))
+    if code:
+        return {"kind": "other", "first": code}
+    whole = first_difference(*(text_of(tools / "llvm-dis", path, "-o", "-")
+                               for path in (base, head)))
+    return {"kind": "debug" if whole else "other", "first": whole}

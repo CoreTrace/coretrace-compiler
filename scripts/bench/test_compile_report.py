@@ -3,7 +3,11 @@
 """Tests of compile_report.py: python3 scripts/bench/test_compile_report.py"""
 
 import copy
+import os
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 import compile_report
 
@@ -157,6 +161,57 @@ class Problems(unittest.TestCase):
     def test_two_versions_of_llvm(self):
         self.results["toolchain"]["head"] = {**TOOLCHAIN, "llvm_dir": "/other"}
         self.check("the revisions were not built with the same llvm_dir: /llvm/cmake, /other")
+
+
+MODULE = """
+define i32 @f() !dbg !4 {{
+  call void asm "nop", ""(), !srcloc !7
+  ret i32 {value}, !dbg !6
+}}
+!llvm.dbg.cu = !{{!0}}
+!llvm.module.flags = !{{!2}}
+!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !1, emissionKind: FullDebug)
+!1 = !DIFile(filename: "a.c", directory: "/")
+!2 = !{{i32 2, !"Debug Info Version", i32 3}}
+!4 = distinct !DISubprogram(name: "f", file: !1, type: !5, unit: !0, spFlags: DISPFlagDefinition)
+!5 = !DISubroutineType(types: !8)
+!6 = !DILocation(line: {line}, scope: !4)
+!7 = !{{i64 {location}}}
+!8 = !{{null}}
+"""
+
+
+@unittest.skipUnless(os.environ.get("LLVM_TOOLS"), "LLVM_TOOLS names no directory of LLVM's tools")
+class Modules(unittest.TestCase):
+    """With the opt and the llvm-dis of LLVM_TOOLS."""
+
+    def compare(self, **changes):
+        tools = Path(os.environ["LLVM_TOOLS"])
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory, side + ".bc") for side in ("base", "head")]
+            for path, more in zip(paths, ({}, changes)):
+                text = MODULE.format(**{"value": 1, "line": 2, "location": 10, **more})
+                subprocess.run([str(tools / "opt"), "-", "-o", str(path)], input=text, text=True,
+                               check=True)
+            return compile_report.compare_modules(tools, *paths)
+
+    def test_the_same_bytes(self):
+        self.assertEqual(self.compare(), {"kind": "same", "first": None})
+
+    def test_another_debug_information_only(self):
+        found = self.compare(line=3)
+        self.assertEqual(found["kind"], "debug")
+        self.assertIn("!DILocation(line: 2", found["first"][0])
+        self.assertIn("!DILocation(line: 3", found["first"][1])
+
+    def test_another_instruction(self):
+        self.assertEqual(self.compare(value=5, line=3), {
+            "kind": "other", "first": ["  ret i32 1", "  ret i32 5"]})
+
+    def test_metadata_that_is_no_debug_information_is_left_to_examine(self):
+        # Where an inline asm is in its source: the code is the same, but no tool says so.
+        self.assertEqual(self.compare(location=11), {
+            "kind": "other", "first": ["!1 = !{i64 10}", "!1 = !{i64 11}"]})
 
 
 if __name__ == "__main__":

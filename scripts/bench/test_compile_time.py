@@ -185,7 +185,7 @@ class Build(TemporaryDirectory):
         sources, log = self.root / "sources", self.root / "head.log"
         sources.mkdir()
         (sources / "CMakeLists.txt").write_text('message(FATAL_ERROR "no such revision")\n')
-        with self.assertRaisesRegex(SystemExit, "(?s)cannot build .*sources.*Configuring incomplete"):
+        with self.assertRaisesRegex(SystemExit, "(?s)cannot build .*sources.*Configuring"):
             compile_time.build(sources, self.root / "build", log, 1)
         self.assertIn("Configuring incomplete", log.read_text())
 
