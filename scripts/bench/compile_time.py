@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compares two revisions of compilerlib: compilation time, memory, and what they give.
 
-  compile_time.py run --base REVISION --head REVISION --out DIR [--quick] [--repetitions N]
-                      [--jobs N] [--cmake=ARGUMENT ...]
+  compile_time.py run --out DIR [--base REVISION] [--head REVISION] [--quick]
+                      [--repetitions N] [--jobs N] [--cmake=ARGUMENT ...]
   compile_time.py report --out DIR
 
 A revision is a tag, a branch, a commit, or a directory of compilerlib's sources, taken with its
@@ -140,6 +140,24 @@ def commit_of(repository, name):
         return None
 
 
+def located(name, repository=REPOSITORY):
+    """Where the revision of a name is, the repository or a directory, and its commit."""
+    # A clone keeps under origin/ the branches that nobody checked out in it.
+    for place, revision in ((repository, name), (repository, "origin/" + name), (name, "HEAD")):
+        if sha := commit_of(place, revision):
+            return place, sha
+    sys.exit(f"{name} is neither a revision of {repository} nor a directory of its sources")
+
+
+def last_release(name, repository=REPOSITORY):
+    place, sha = located(name, repository)
+    try:
+        return git(place, "describe", "--tags", "--abbrev=0", "--match", "v*", sha,
+                   stderr=subprocess.DEVNULL).decode().strip()
+    except subprocess.CalledProcessError:
+        sys.exit(f"no release before {name}: give --base")
+
+
 def digest_of(directory):
     """One digest for the names and the contents of every file of a directory."""
     whole = hashlib.sha256()
@@ -152,13 +170,11 @@ def digest_of(directory):
 def sources_of(name, directory, repository=REPOSITORY):
     """Writes the sources of a revision into the directory, and says which they are. The name of a
     directory stands for its sources as they are, with the changes that are not committed."""
-    own, local = commit_of(repository, name), commit_of(name, "HEAD")
-    if not own and not local:
-        sys.exit(f"{name} is neither a revision of {repository} nor a directory of its sources")
+    place, sha = located(name, repository)
     modified, diff = [], ""
-    if own:
+    if place == repository:
         directory.mkdir(parents=True)
-        with tarfile.open(fileobj=io.BytesIO(git(repository, "archive", own))) as archive:
+        with tarfile.open(fileobj=io.BytesIO(git(repository, "archive", sha))) as archive:
             archive.extractall(directory, filter="data")
     else:
         root = Path(git(name, "rev-parse", "--show-toplevel").decode().strip())
@@ -172,7 +188,7 @@ def sources_of(name, directory, repository=REPOSITORY):
             if (root / path).is_file():
                 (directory / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(root / path, directory / path)
-    return {"name": name, "sha": own or local, "digest": digest_of(directory),
+    return {"name": name, "sha": sha, "digest": digest_of(directory),
             "modified": modified, "diff": diff}
 
 
@@ -319,8 +335,8 @@ def run_command(options, out, command):
     if out.exists() and any(out.iterdir()):
         sys.exit(f"{out} is not empty: older results could pass for those of this command")
     work = out / "work"
-    revisions = {side: sources_of(getattr(options, side), work / side / "sources")
-                 for side in ("base", "head")}
+    names = {"base": options.base or last_release(options.head), "head": options.head}
+    revisions = {side: sources_of(name, work / side / "sources") for side, name in names.items()}
     programs, toolchain = {}, {}
     for side in ("base", "head"):
         print(f"building the {side}, {revisions[side]['sha']}", flush=True)
@@ -362,8 +378,8 @@ def main(arguments):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
-    run.add_argument("--base", required=True)
-    run.add_argument("--head", required=True)
+    run.add_argument("--base", help="the last release before the head when it is not given")
+    run.add_argument("--head", default=".", help="the current directory when it is not given")
     run.add_argument("--repetitions", type=int, default=9,
                      help="a multiple of 3, for each side to run as often at each place")
     run.add_argument("--quick", action="store_true")

@@ -135,6 +135,20 @@ class Revisions(TemporaryDirectory):
     def test_a_shortened_commit_gives_the_full_one(self):
         self.assertEqual(self.sources(self.first[:8])[1]["sha"], self.first)
 
+    def test_a_branch_that_only_the_remote_has_is_found(self):
+        self.git("update-ref", "refs/remotes/origin/feature", self.first)
+        self.assertEqual(self.sources("feature")[1]["sha"], self.first)
+
+    def test_the_last_release_is_the_last_tag_of_a_version_before_the_revision(self):
+        self.git("tag", "other")
+        for name in ("main", "HEAD", str(self.repository)):
+            self.assertEqual(compile_time.last_release(name, self.repository), "v1")
+
+    def test_a_revision_before_any_release_needs_a_base(self):
+        self.git("tag", "-d", "v1")
+        with self.assertRaisesRegex(SystemExit, "no release before main: give --base"):
+            compile_time.last_release("main", self.repository)
+
     def test_an_unknown_revision_is_refused_by_name(self):
         for name in ("v9", "--output=x"):
             with self.assertRaisesRegex(SystemExit, name + " is neither a revision"):
@@ -402,6 +416,13 @@ class Command(TemporaryDirectory):
         self.assertEqual((results["repetitions"], len(results["corpora"]["catch2"]["units"])),
                          (1, 6))
         self.fetch_sqlite.assert_not_called()
+
+    def test_the_base_is_the_last_release_unless_one_is_given(self):
+        with mock.patch.object(compile_time, "last_release", return_value="v0") as last_release:
+            self.command("run", "--head", "feature", "--base", "", "--quick")
+        last_release.assert_called_once_with("feature")
+        self.assertEqual([call.args[0] for call in self.sources_of.call_args_list],
+                         ["v0", "feature"])
 
     def test_a_directory_that_holds_other_results_is_refused(self):
         self.out.mkdir()
