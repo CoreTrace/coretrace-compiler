@@ -6,6 +6,7 @@ import difflib
 import itertools
 import statistics
 import subprocess
+from pathlib import Path
 
 # In percent. It helps to read the report and refuses nothing.
 MARGIN = 2.0
@@ -239,9 +240,48 @@ def performance(rows):
                           f"{centre:+.1f} %" + (f" [{low:+.1f}; {high:+.1f}]" if measured else ""),
                           f"±{max(map(abs, row['noise'][1:])):.1f} %" if measured else "-",
                           f"{ICONS[row['verdict']]} {row['verdict']}"])
-        lines += [f"### {title}", "", *table(["corpus", "options", "threads", "base", "head",
-                                              "change, 95 % interval", "noise", "verdict"], cells)]
+        header = ["corpus", "options", "threads", "base", "head", "change, 95 % interval",
+                  "noise", "verdict"]
+        lines += [f"### {title}", "", *table(header, cells)]
     return lines + [LEGEND]
+
+
+def difference(entry, what, lines):
+    shown = lines[:10] + ([f"and {len(lines) - 10} more lines"] if len(lines) > 10 else [])
+    return ["", f"`{Path(entry['file']).name}`, {entry['corpus']}, {entry['options']}: {what}", "",
+            "```diff", *shown, "```"]
+
+
+def output(results):
+    """What the revisions give, whatever the time they take."""
+    diagnostics = compare_diagnostics(results)
+    changed = {(entry["corpus"], entry["options"], entry["file"]) for entry in diagnostics}
+    counts, listed = {(corpus, options): [0] * 5 for corpus, options, _ in
+                      results["configurations"]}, []
+    for entry in results["outputs"]:
+        key, kind = (entry["corpus"], entry["options"]), entry["kind"]
+        agreed = (*key, entry["file"]) not in changed
+        found = [True, kind == "same", kind == "debug", kind == "other", agreed]
+        counts[key] = [count + more for count, more in zip(counts[key], found)]
+        if kind != "same":
+            what = ("other debug information only" if kind == "debug" else
+                    "another difference of the module, to examine")
+            listed += difference(entry, what, ["-" + entry["first"][0], "+" + entry["first"][1]]
+                                 if entry["first"] else ["the same text, encoded otherwise"])
+    for entry in diagnostics:
+        listed += difference(entry, "other diagnostics", entry["lines"])
+    compared, same, _, _, agreed = map(sum, zip(*counts.values()))
+    summary = (f"**Output:** {same} of {compared} compilations give the same bitcode, and "
+               f"{agreed} the same diagnostics.")
+    lines = ["## Output", ""]
+    lines += table(["corpus", "options", "compared", "same bitcode", "other debug information",
+                    "other, to examine", "same diagnostics"],
+                   [[*key, *count] for key, count in counts.items()])
+    if listed:
+        lines += ["A module whose text differs does not show that the program behaves otherwise. "
+                  "Its first line that differs is below; `bitcode/` keeps both modules.", "",
+                  "<details><summary>Each difference</summary>", *listed, "", "</details>", ""]
+    return summary, lines
 
 
 def markdown(results):
@@ -254,6 +294,6 @@ def markdown(results):
                   *(f"> - {problem}" for problem in found), ""]
     rows = summarize(results)
     counts = ", ".join(f"{sum(row['verdict'] == name for row in rows)} {name}" for name in ICONS)
-    lines += [f"**Performance:** {counts}.", ""]
-    lines += performance(rows)
+    summary, given = output(results)
+    lines += [f"**Performance:** {counts}.", "", summary, "", *performance(rows), *given]
     return "\n".join(lines)
