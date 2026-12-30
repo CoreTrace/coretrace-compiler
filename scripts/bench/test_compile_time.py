@@ -168,6 +168,12 @@ class Revisions(TemporaryDirectory):
         self.assertIn("-second\n", revision["diff"])
         self.assertIn("+local\n", revision["diff"])
 
+    def test_each_new_file_is_named_whatever_the_settings_of_git(self):
+        self.git("config", "status.showUntrackedFiles", "no")
+        (self.repository / "new").mkdir()
+        (self.repository / "new/b.cpp").write_text("new")
+        self.assertEqual(self.sources(str(self.repository))[1]["modified"], ["?? new/b.cpp"])
+
     def test_a_file_removed_from_a_directory_is_left_out(self):
         (self.repository / "a.cpp").unlink()
         directory, revision = self.sources(str(self.repository))

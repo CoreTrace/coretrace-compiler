@@ -149,6 +149,12 @@ def located(name, repository=REPOSITORY):
     sys.exit(f"{name} is neither a revision of {repository} nor a directory of its sources")
 
 
+def local_changes(directory):
+    # Each new file by its name, whatever the user's settings.
+    return git(directory, "status", "--porcelain",
+               "--untracked-files=all").decode().splitlines()
+
+
 def last_release(name, repository=REPOSITORY):
     place, sha = located(name, repository)
     try:
@@ -181,7 +187,7 @@ def sources_of(name, directory, repository=REPOSITORY):
         if directory.is_relative_to(root) and subprocess.run(
                 ["git", "-C", str(root), "check-ignore", "-q", str(directory)]).returncode != 0:
             sys.exit(f"{directory} lies among the sources to measure, and git does not ignore it")
-        modified = git(root, "status", "--porcelain").decode().splitlines()
+        modified = local_changes(root)
         diff = git(root, "diff", "HEAD").decode(errors="replace")
         for path in git(root, "ls-files", "-z", "--cached", "--others",
                         "--exclude-standard").decode().split("\0"):
