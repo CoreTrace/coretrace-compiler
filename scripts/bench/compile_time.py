@@ -13,6 +13,8 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+import compile_report
+
 REPOSITORY = Path(__file__).resolve().parents[2]
 # Two paths in compilerlib: it hands a plain compilation to Clang's driver, and runs the jobs
 # itself with --ct-optnone. Each set follows the options of the project.
@@ -194,16 +196,45 @@ def turns(repetition):
     return SIDES[first:] + SIDES[:first]
 
 
-def measure_all(results, programs, work, save):
+def compare_outputs(results, corpus, options, kept):
+    """Compares the modules in kept/base and kept/head, and leaves there those that differ."""
+    differ = False
+    for index, unit in enumerate(results["corpora"][corpus]["units"]):
+        base, head = (kept / side / f"{index}.bc" for side in ("base", "head"))
+        if not base.exists() or not head.exists():
+            continue  # A source that does not compile is a problem of its own.
+        found = compile_report.compare_modules(Path(results["toolchain"]["base"]["tools"]), base,
+                                               head)
+        results["outputs"].append({"corpus": corpus, "options": options, "file": unit["file"],
+                                   **found})
+        for path in (base, head):
+            if found["kind"] == "same":
+                path.unlink()
+            else:
+                path.rename(path.with_name(Path(unit["file"]).name + ".bc"))
+                differ = True
+    if not differ:
+        shutil.rmtree(kept)
+
+
+def measure_all(results, programs, out, save):
     """Adds every run to the results, saved after each one: what is measured is never lost."""
+    run_directory = out / "work/run"
     count = results["repetitions"]
     for repetition in range(count):
         for corpus, options, threads in results["configurations"]:
             for side in turns(repetition):
                 run = measure(programs["head" if side == "head" else "base"],
-                              results["corpora"][corpus]["units"], options, threads, work / "run")
+                              results["corpora"][corpus]["units"], options, threads, run_directory)
                 results["runs"].append({"corpus": corpus, "options": options, "threads": threads,
                                         "repetition": repetition, "side": side, **run})
                 save()
                 print(f"{repetition + 1}/{count} {corpus}, {options}, {threads} thread(s), {side}:",
                       f"{run['seconds']:.2f} s" if "seconds" in run else run["error"], flush=True)
+                # The first repetition runs the head last: both modules are there to compare.
+                if repetition == 0 and threads == 1 and side in programs:
+                    kept = out / "bitcode" / f"{corpus}-{options}"
+                    kept.mkdir(parents=True, exist_ok=True)
+                    run_directory.rename(kept / side)
+                    if side == "head":
+                        compare_outputs(results, corpus, options, kept)

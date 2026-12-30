@@ -242,13 +242,17 @@ class Measure(TemporaryDirectory):
 
 class Turns(TemporaryDirectory):
     def results(self, repetitions):
-        return {"repetitions": repetitions, "runs": [], "configurations": [["lua", "project", 1]],
-                "corpora": {"lua": {"units": units("a.c")}}}
+        return {"repetitions": repetitions, "runs": [], "outputs": [],
+                "configurations": [["lua", "project", 1]],
+                "corpora": {"lua": {"units": units("a.c")}},
+                "toolchain": {"base": {"tools": "/llvm/bin"}}}
 
     def measure_all(self, results, save=lambda: None):
-        with mock.patch.object(compile_time, "measure",
-                               side_effect=lambda program, *_: {"exit": 0, "seconds": 1.0,
-                                                                "program": program}), \
+        def measured(program, units, options, threads, directory):
+            directory.mkdir(parents=True, exist_ok=True)
+            return {"exit": 0, "seconds": 1.0, "program": program}
+
+        with mock.patch.object(compile_time, "measure", side_effect=measured), \
                 contextlib.redirect_stdout(io.StringIO()):
             compile_time.measure_all(results, {"base": "old", "head": "new"}, self.root, save)
 
@@ -275,6 +279,39 @@ class Turns(TemporaryDirectory):
     def test_the_quick_mode_leaves_sqlite_out(self):
         self.assertEqual({corpus for corpus, _, _ in compile_time.configurations(True)},
                          {"lua", "catch2"})
+
+
+class Outputs(TemporaryDirectory):
+    def compare(self, *names, missing=()):
+        kept = self.root / "bitcode/lua-project"
+        for side in ("base", "head"):
+            (kept / side).mkdir(parents=True)
+            for index, name in enumerate(names):
+                if (side, name) not in missing:
+                    (kept / side / f"{index}.bc").write_text(name)
+        results = {"corpora": {"lua": {"units": units(*("/lua/" + name for name in names))}},
+                   "outputs": [], "toolchain": {"base": {"tools": "/llvm/bin"}}}
+        with mock.patch.object(compile_time.compile_report, "compare_modules",
+                               side_effect=lambda tools, base, head: {
+                                   "kind": base.read_text().split(".")[0], "first": None}):
+            compile_time.compare_outputs(results, "lua", "project", kept)
+        return results["outputs"], sorted(str(path.relative_to(kept)) for path in
+                                          kept.rglob("*.bc"))
+
+    def test_each_source_is_compared_and_the_modules_that_differ_are_kept(self):
+        self.assertEqual(self.compare("same.c", "other.c"), ([
+            {"corpus": "lua", "options": "project", "file": "/lua/same.c", "kind": "same",
+             "first": None},
+            {"corpus": "lua", "options": "project", "file": "/lua/other.c", "kind": "other",
+             "first": None}], ["base/other.c.bc", "head/other.c.bc"]))
+
+    def test_nothing_is_kept_of_modules_that_are_all_the_same(self):
+        self.compare("same.c")
+        self.assertFalse((self.root / "bitcode/lua-project").exists())
+
+    def test_a_source_that_one_revision_does_not_compile_is_not_compared(self):
+        outputs, _ = self.compare("same.c", "other.c", missing={("head", "same.c")})
+        self.assertEqual([output["file"] for output in outputs], ["/lua/other.c"])
 
 
 if __name__ == "__main__":
