@@ -106,11 +106,12 @@ jobs:
       env:
         BASE: ${{ github.event_name == 'pull_request' && 'main' || inputs.base }}
         HEAD: ${{ github.event_name == 'pull_request' && '.' || inputs.head || github.ref_name }}
-        REPETITIONS: ${{ inputs.repetitions || 1 }}
+        REPETITIONS: ${{ inputs.repetitions || 9 }}
         QUICK: ${{ github.event_name == 'pull_request' && '--quick' || '' }}
         CMAKE_GENERATOR: Ninja
+      # In place of the shell, for the command to be told when the job is cancelled.
       run: |
-        python3 scripts/bench/compile_time.py run --out "${RUNNER_TEMP}/compile-time" \
+        exec python3 scripts/bench/compile_time.py run --out "${RUNNER_TEMP}/compile-time" \
           --base "${BASE}" --head "${HEAD}" --repetitions "${REPETITIONS}" ${QUICK} \
           --cmake=-DCMAKE_C_COMPILER=clang-20 --cmake=-DCMAKE_CXX_COMPILER=clang++-20 \
           --cmake=-DLLVM_DIR=/usr/lib/llvm-20/lib/cmake/llvm \

@@ -30,7 +30,6 @@ import platform
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tarfile
@@ -418,6 +417,4 @@ def main(arguments):
 
 
 if __name__ == "__main__":
-    # A job that GitHub cancels still writes its report.
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
     sys.exit(main(sys.argv[1:]))
