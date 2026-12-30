@@ -219,7 +219,8 @@ class Build(TemporaryDirectory):
         sources.mkdir()
         (sources / "CMakeLists.txt").write_text('message(FATAL_ERROR "no such revision")\n')
         with self.assertRaisesRegex(SystemExit, "(?s)cannot build .*sources.*Configuring"):
-            compile_time.build(sources, self.root / "build", log, 1)
+            compile_time.build(sources, self.root / "build", log, 1, ["-DGIVEN=1"])
+        self.assertIn("GIVEN:UNINITIALIZED=1", (self.root / "build/CMakeCache.txt").read_text())
         self.assertIn("Configuring incomplete", log.read_text())
 
 
@@ -424,6 +425,36 @@ class Command(TemporaryDirectory):
         self.assertIn("0 improved, 0 regressed, 6 stable, 0 unclear", report)
         self.assertIn("0 improved, 0 regressed, 6 stable, 0 unclear", printed)
         self.assertFalse((self.out / "work").exists())
+
+    def test_each_side_is_measured_with_the_program_of_its_own_sources(self):
+        def sources_of(name, directory):
+            directory.mkdir(parents=True)
+            (directory / "mark").write_text(name)
+            return self.sources_of.return_value
+
+        def build(sources, directory, log, jobs, cmake):
+            directory.mkdir()
+            program = directory / "compile_all"
+            program.write_text(FAKE.replace('" ".join(line[:-1])',
+                                            repr((sources / "mark").read_text())))
+            program.chmod(0o755)
+            return program, {"llvm": "20.1.8", "tools": "/llvm/bin", "given": cmake}
+
+        self.sources_of.side_effect, self.build.side_effect = sources_of, build
+        with mock.patch.object(compile_time.compile_report, "compare_modules",
+                               side_effect=lambda tools, base, head: {
+                                   "kind": "other", "first": [base.read_text(),
+                                                              head.read_text()]}):
+            self.command("run", "--base", "HEAD^", "--head", "HEAD", "--quick", "--cmake=-DX=1")
+        results, _ = self.read()
+        digests = {name: hashlib.sha256(name.encode()).hexdigest() for name in ("HEAD^", "HEAD")}
+        self.assertEqual({(run["side"], run["sources"][0]["bitcode"]) for run in results["runs"]},
+                         {("base", digests["HEAD^"]), ("base again", digests["HEAD^"]),
+                          ("head", digests["HEAD"])})
+        self.assertEqual(results["outputs"][0]["first"], ["HEAD^", "HEAD"])
+        self.assertEqual(results["toolchain"]["head"], {
+            "llvm": "20.1.8", "tools": "/llvm/bin", "given": ["-DX=1"],
+            "clang": "clang version 20.1.8"})
 
     def test_the_quick_mode_runs_once_on_a_few_sources(self):
         self.fetch_catch2.return_value = {**self.fetch_catch2.return_value,
