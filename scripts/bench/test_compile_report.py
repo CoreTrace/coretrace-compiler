@@ -12,7 +12,7 @@ from pathlib import Path
 
 import compile_report
 
-TOOLCHAIN = {"llvm": "20.1.8", "llvm_dir": "/llvm/cmake", "compiler": "Clang 20.1.8"}
+TOOLCHAIN = {"llvm": "20.1.8", "llvm_dir": "/llvm/cmake", "built_with": "Clang 20.1.8"}
 
 
 def whole_results(seconds=lambda side, repetition: 1.0, repetitions=6):

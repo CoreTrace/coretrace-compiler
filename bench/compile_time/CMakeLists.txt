@@ -30,7 +30,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/toolchain.json" "{
   \"llvm_dir\": \"${LLVM_DIR}\",
   \"clang_dir\": \"${Clang_DIR}\",
   \"tools\": \"${LLVM_TOOLS_BINARY_DIR}\",
-  \"compiler\": \"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\",
+  \"built_with\": \"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\",
   \"cmake\": \"${CMAKE_VERSION}\"
 }
 ")
