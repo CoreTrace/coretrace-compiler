@@ -155,13 +155,16 @@ def sources_of(name, directory, repository=REPOSITORY):
     own, local = commit_of(repository, name), commit_of(name, "HEAD")
     if not own and not local:
         sys.exit(f"{name} is neither a revision of {repository} nor a directory of its sources")
-    directory.mkdir(parents=True)
     modified, diff = [], ""
     if own:
+        directory.mkdir(parents=True)
         with tarfile.open(fileobj=io.BytesIO(git(repository, "archive", own))) as archive:
             archive.extractall(directory, filter="data")
     else:
         root = Path(git(name, "rev-parse", "--show-toplevel").decode().strip())
+        if directory.is_relative_to(root) and subprocess.run(
+                ["git", "-C", str(root), "check-ignore", "-q", str(directory)]).returncode != 0:
+            sys.exit(f"{directory} lies among the sources to measure, and git does not ignore it")
         modified = git(root, "status", "--porcelain").decode().splitlines()
         diff = git(root, "diff", "HEAD").decode(errors="replace")
         for path in git(root, "ls-files", "-z", "--cached", "--others",

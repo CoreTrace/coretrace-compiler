@@ -174,6 +174,15 @@ class Revisions(TemporaryDirectory):
         with self.assertRaisesRegex(SystemExit, "other is neither a revision"):
             self.sources(str(other))
 
+    def test_results_among_the_sources_are_refused_unless_git_ignores_them(self):
+        with self.assertRaisesRegex(SystemExit, "out/sources lies among the sources to measure"):
+            compile_time.sources_of(str(self.repository), self.repository / "out/sources",
+                                    self.repository)
+        ignored = self.repository / "build/out/sources"
+        revision = compile_time.sources_of(str(self.repository), ignored, self.repository)
+        self.assertEqual(revision["modified"], [])
+        self.assertEqual(sorted(path.name for path in ignored.iterdir()), [".gitignore", "a.cpp"])
+
     def test_the_repository_is_left_as_it_is(self):
         before = self.git("status", "--porcelain"), self.git("worktree", "list")
         self.sources("v1")
