@@ -37,6 +37,29 @@ or a parameter holds, and with the allocations of a function released before its
 stored into one variable that it never reads:
 `python3 scripts/bench/instrument_time.py --cc build/cc`.
 
+With the suite `compile-time`, the same workflow compares two revisions of compilerlib outside
+instrumentation: the time, the CPU time and the peak memory it takes to compile Lua, SQLite and
+half of Catch2, on one and two threads, with the options of these projects and with
+`--ct-optnone`; and whether both give the same bitcode and the same diagnostics. Locally, on
+Linux and macOS, from the sources to measure:
+
+```zsh
+# The last release against the current directory, local changes included: about a minute.
+# It checks that everything works, and cannot conclude.
+python3 scripts/bench/compile_time.py run --out /tmp/compile-time --quick
+
+# Two revisions, in nine repetitions. It keeps the machine busy for about half an hour.
+python3 scripts/bench/compile_time.py run --base v0.13.0 --head v0.14.0 --out /tmp/releases
+
+# The report again, from the saved measures.
+python3 scripts/bench/compile_time.py report --out /tmp/releases
+```
+
+`--cmake=-DLLVM_DIR=...` and `--cmake=-DClang_DIR=...` choose the LLVM, the same one for both
+revisions. `report.md` calls each measure improved, regressed, stable or unclear and gives the
+rules; `results.json` holds every run. The command fails when the results are not whole, never
+because a revision is slower or gives something else.
+
 Quick build:
 
 ```zsh
