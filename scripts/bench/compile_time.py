@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -15,11 +16,15 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parents[2]
 
 
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 # ---- Corpora ------------------------------------------------------------------------------------
 
 def download(url, digest, path):
     subprocess.run(["curl", "-fsSL", "--retry", "5", "-o", str(path), url], check=True)
-    found = hashlib.sha256(path.read_bytes()).hexdigest()
+    found = sha256(path)
     if found != digest:
         sys.exit(f"{url} has the SHA-256 {found}, not {digest}")
 
@@ -82,18 +87,47 @@ def fetch_catch2(work, cmake=()):
 
 # ---- Revisions ----------------------------------------------------------------------------------
 
-def git(repository, *arguments):
+def git(repository, *arguments, **more):
     return subprocess.run(["git", "-C", str(repository), *arguments], check=True,
-                          stdout=subprocess.PIPE).stdout
+                          stdout=subprocess.PIPE, **more).stdout
+
+
+def commit_of(repository, name):
+    try:
+        return git(repository, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                   name + "^{commit}", stderr=subprocess.DEVNULL).decode().strip()
+    except subprocess.CalledProcessError:
+        return None
+
+
+def digest_of(directory):
+    """One digest for the names and the contents of every file of a directory."""
+    whole = hashlib.sha256()
+    for path in sorted(directory.rglob("*")):
+        if path.is_file():
+            whole.update(f"{path.relative_to(directory)}\0{sha256(path)}\n".encode())
+    return whole.hexdigest()
 
 
 def sources_of(name, directory, repository=REPOSITORY):
-    """Writes the sources of a revision into the directory, and says which they are."""
-    try:
-        sha = git(repository, "rev-parse", "--verify", "--quiet", "--end-of-options",
-                  name + "^{commit}").decode().strip()
-    except subprocess.CalledProcessError:
+    """Writes the sources of a revision into the directory, and says which they are. The name of a
+    directory stands for its sources as they are, with the changes that are not committed."""
+    own, local = commit_of(repository, name), commit_of(name, "HEAD")
+    if not own and not local:
         sys.exit(f"{name} is neither a revision of {repository} nor a directory of its sources")
-    with tarfile.open(fileobj=io.BytesIO(git(repository, "archive", sha))) as archive:
-        archive.extractall(directory, filter="data")
-    return {"name": name, "sha": sha, "modified": []}
+    directory.mkdir(parents=True)
+    modified, diff = [], ""
+    if own:
+        with tarfile.open(fileobj=io.BytesIO(git(repository, "archive", own))) as archive:
+            archive.extractall(directory, filter="data")
+    else:
+        root = Path(git(name, "rev-parse", "--show-toplevel").decode().strip())
+        modified = git(root, "status", "--porcelain").decode().splitlines()
+        diff = git(root, "diff", "HEAD").decode(errors="replace")
+        for path in git(root, "ls-files", "-z", "--cached", "--others",
+                        "--exclude-standard").decode().split("\0"):
+            if (root / path).is_file():
+                (directory / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(root / path, directory / path)
+    return {"name": name, "sha": own or local, "digest": digest_of(directory),
+            "modified": modified, "diff": diff}

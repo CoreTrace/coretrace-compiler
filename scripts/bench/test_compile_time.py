@@ -137,6 +137,40 @@ class Revisions(TemporaryDirectory):
             with self.assertRaisesRegex(SystemExit, name + " is neither a revision"):
                 self.sources(name)
 
+    def test_a_directory_gives_its_sources_as_they_are_and_says_what_changed(self):
+        (self.repository / "a.cpp").write_text("local")
+        (self.repository / "new.cpp").write_text("new")
+        (self.repository / "build").mkdir()
+        (self.repository / "build/cache").write_text("ignored")
+        directory, revision = self.sources(str(self.repository))
+        self.assertEqual((directory / "a.cpp").read_text(), "local")
+        self.assertEqual((directory / "new.cpp").read_text(), "new")
+        self.assertFalse((directory / "build").exists())
+        self.assertEqual((revision["sha"], revision["modified"]),
+                         (self.second, [" M a.cpp", "?? new.cpp"]))
+        self.assertIn("-second\n", revision["diff"])
+        self.assertIn("+local\n", revision["diff"])
+
+    def test_a_file_removed_from_a_directory_is_left_out(self):
+        (self.repository / "a.cpp").unlink()
+        directory, revision = self.sources(str(self.repository))
+        self.assertFalse((directory / "a.cpp").exists())
+        self.assertEqual(revision["modified"], [" D a.cpp"])
+
+    def test_the_digest_tells_local_changes_from_the_revision(self):
+        digests = [compile_time.sources_of(name, self.root / f"sources{number}",
+                                           self.repository)["digest"]
+                   for number, name in enumerate(["main", str(self.repository)])]
+        self.assertEqual(digests[0], digests[1])
+        (self.repository / "a.cpp").write_text("local")
+        self.assertNotEqual(self.sources(str(self.repository))[1]["digest"], digests[0])
+
+    def test_a_directory_outside_git_is_refused(self):
+        other = self.root / "other"
+        other.mkdir()
+        with self.assertRaisesRegex(SystemExit, "other is neither a revision"):
+            self.sources(str(other))
+
     def test_the_repository_is_left_as_it_is(self):
         before = self.git("status", "--porcelain"), self.git("worktree", "list")
         self.sources("v1")
