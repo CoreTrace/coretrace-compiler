@@ -14,6 +14,10 @@ import zipfile
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[2]
+# Two paths in compilerlib: it hands a plain compilation to Clang's driver, and runs the jobs
+# itself with --ct-optnone. Each set follows the options of the project.
+OPTIONS = {"project": [],
+           "optnone": ["-O0", "-g", "-fno-discard-value-names", "--ct-optnone"]}
 
 
 def sha256(path):
@@ -145,3 +149,30 @@ def build(sources, directory, log, jobs, cmake=()):
                 end = "\n".join(log.read_text(errors="replace").splitlines()[-30:])
                 sys.exit(f"cannot build {sources}, see {log}:\n{end}")
     return directory / "compile_all", json.loads((directory / "toolchain.json").read_text())
+
+
+# ---- Runs ---------------------------------------------------------------------------------------
+
+def measure(program, units, options, threads, directory):
+    """Compiles the units once, in a directory that keeps nothing of the run before."""
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir(parents=True)
+    commands = directory / "commands.txt"
+    commands.write_text("".join("\t".join([
+        *unit["arguments"], *OPTIONS[options], "-emit-llvm", "-c", unit["file"], "-o",
+        str(directory / f"{index}.bc")]) + "\n" for index, unit in enumerate(units)))
+    ran = subprocess.run([str(program), str(commands), str(threads), str(directory)],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         errors="replace")
+    if ran.returncode != 0:
+        return {"exit": ran.returncode, "error": ran.stdout.strip()[-2000:]}
+    whole, *each = [line.split() for line in (directory / "result.txt").read_text().splitlines()]
+    sources = []
+    for index, (ok, seconds) in enumerate(each):
+        bitcode = directory / f"{index}.bc"
+        diagnostics = (directory / f"{index}.txt").read_text(errors="replace")
+        sources.append({"ok": ok == "1", "seconds": float(seconds),
+                        "bitcode": sha256(bitcode) if bitcode.exists() else None,
+                        "diagnostics": diagnostics})
+    return {"exit": 0, "seconds": float(whole[0]), "cpu": float(whole[1]),
+            "peak_kib": int(whole[2]), "sources": sources}

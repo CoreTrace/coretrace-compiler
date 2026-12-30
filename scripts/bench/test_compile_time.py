@@ -7,6 +7,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -185,6 +186,56 @@ class Build(TemporaryDirectory):
         with self.assertRaisesRegex(SystemExit, "(?s)cannot build .*sources.*Configuring incomplete"):
             compile_time.build(sources, self.root / "build", log, 1)
         self.assertIn("Configuring incomplete", log.read_text())
+
+
+FAKE = """#!%s
+import json, pathlib, sys
+commands, threads, directory = sys.argv[1:]
+lines = [line.split("\\t") for line in open(commands).read().splitlines()]
+for index, line in enumerate(lines):
+    if "crash.c" in line:
+        sys.exit("a crash")
+    if "bad.c" not in line:
+        pathlib.Path(line[-1]).write_text(" ".join(line[:-1]))
+    pathlib.Path(directory, "%%d.txt" %% index).write_text("about " + line[-3])
+pathlib.Path(directory, "result.txt").write_text("1.5 2.5 2048\\n" + "".join(
+    "%%d 0.5\\n" %% ("bad.c" not in line) for line in lines))
+""" % sys.executable
+
+
+def units(*names):
+    return [{"file": name, "arguments": ["-O2"]} for name in names]
+
+
+class Measure(TemporaryDirectory):
+    """With a program that stands for compile_all."""
+
+    def setUp(self):
+        super().setUp()
+        self.program = self.root / "compile_all"
+        self.program.write_text(FAKE)
+        self.program.chmod(0o755)
+
+    def measure(self, *names, options="project"):
+        return compile_time.measure(self.program, units(*names), options, 2, self.root / "run")
+
+    def test_gives_the_measures_and_what_each_source_gave(self):
+        run = self.measure("a.c", "bad.c")
+        self.assertEqual((run["exit"], run["seconds"], run["cpu"], run["peak_kib"]),
+                         (0, 1.5, 2.5, 2048))
+        digest = hashlib.sha256(b"-O2 -emit-llvm -c a.c -o").hexdigest()
+        self.assertEqual(run["sources"], [
+            {"ok": True, "seconds": 0.5, "bitcode": digest, "diagnostics": "about a.c"},
+            {"ok": False, "seconds": 0.5, "bitcode": None, "diagnostics": "about bad.c"}])
+
+    def test_optnone_comes_after_the_options_of_the_project(self):
+        self.measure("a.c", options="optnone")
+        self.assertEqual((self.root / "run/0.bc").read_text(),
+                         "-O2 -O0 -g -fno-discard-value-names --ct-optnone -emit-llvm -c a.c -o")
+
+    def test_a_crash_gives_no_measure_even_after_a_run_that_did(self):
+        self.measure("a.c")
+        self.assertEqual(self.measure("a.c", "crash.c"), {"exit": 1, "error": "a crash"})
 
 
 if __name__ == "__main__":
