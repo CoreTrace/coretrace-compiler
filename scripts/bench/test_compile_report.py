@@ -2,9 +2,28 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests of compile_report.py: python3 scripts/bench/test_compile_report.py"""
 
+import copy
 import unittest
 
 import compile_report
+
+TOOLCHAIN = {"llvm": "20.1.8", "llvm_dir": "/llvm/cmake", "compiler": "Clang 20.1.8"}
+
+
+def whole_results(seconds=lambda side, repetition: 1.0, repetitions=6):
+    """Results of two sources, whose runs of each side take the seconds that the function says."""
+    runs = [{"corpus": "lua", "options": "project", "threads": 1, "repetition": repetition,
+             "side": side, "exit": 0, "seconds": seconds(side, repetition), "cpu": 1.0,
+             "peak_kib": 1024 * 100,
+             "sources": [{"ok": True, "seconds": 0.5, "bitcode": name, "diagnostics": ""}
+                         for name in ("a", "b")]}
+            for repetition in range(repetitions) for side in ("base", "base again", "head")]
+    return copy.deepcopy({
+        "schema": 1, "repetitions": repetitions, "configurations": [["lua", "project", 1]],
+        "corpora": {"lua": {"origin": "https://example.com/lua.tar.gz", "digest": "sha256 0",
+                            "units": [{"file": "/lua/a.c", "arguments": ["-O2"]},
+                                      {"file": "/lua/b.c", "arguments": ["-O2"]}]}},
+        "toolchain": {"base": TOOLCHAIN, "head": TOOLCHAIN}, "runs": runs})
 
 
 class Interval(unittest.TestCase):
@@ -77,6 +96,67 @@ class Verdict(unittest.TestCase):
     def test_too_few_repetitions_tell_nothing(self):
         self.check("unclear", (-50, None, None), (0, None, None))
         self.check("unclear", (-50, -51, -49), (0, None, None))
+
+
+class Problems(unittest.TestCase):
+    def setUp(self):
+        self.results = whole_results()
+
+    def check(self, *expected):
+        self.assertEqual(compile_report.problems(self.results), list(expected))
+
+    def test_whole_results_have_none(self):
+        self.check()
+
+    def test_the_two_revisions_may_give_different_modules_and_diagnostics(self):
+        for run in self.results["runs"]:
+            if run["side"] == "head":
+                run["sources"][0].update(bitcode="other", diagnostics="a warning")
+        self.check()
+
+    def test_an_interrupted_command(self):
+        del self.results["runs"][10:]
+        self.check("lua, project, 1 thread(s): 8 of 18 runs are missing")
+
+    def test_no_run_at_all(self):
+        self.results["runs"] = []
+        self.check("lua, project, 1 thread(s): 18 of 18 runs are missing")
+
+    def test_a_crash(self):
+        run = self.results["runs"][5]
+        for key in ("seconds", "cpu", "peak_kib", "sources"):
+            del run[key]
+        run.update(exit=-11, error="PLEASE submit a bug report\nStack dump:")
+        self.check("lua, project, 1 thread(s), repetition 2, head: exited with -11: "
+                   "PLEASE submit a bug report")
+
+    def test_a_source_that_only_one_revision_compiles_is_named_once(self):
+        for run in self.results["runs"]:
+            if run["side"] == "head":
+                run["sources"][1].update(ok=False, bitcode=None, diagnostics="b.c:1: error: x\n^")
+        self.check("lua, project: b.c does not compile with the head: b.c:1: error: x")
+
+    def test_a_source_that_compiles_and_gives_nothing(self):
+        for run in self.results["runs"]:
+            run["sources"][0]["bitcode"] = None
+        self.check("lua, project: a.c compiles with the base and gives no bitcode",
+                   "lua, project: a.c compiles with the head and gives no bitcode")
+
+    def test_a_source_missing_from_a_run(self):
+        del self.results["runs"][0]["sources"][1]
+        self.check("lua, project, 1 thread(s), repetition 1, base: 1 of 2 sources")
+
+    def test_a_revision_that_gives_two_modules_for_a_source(self):
+        self.results["runs"][1]["sources"][0]["bitcode"] = "other"
+        self.check("lua, project: the base gives 2 different bitcodes for a.c")
+
+    def test_a_revision_whose_diagnostics_change_from_run_to_run(self):
+        self.results["runs"][5]["sources"][0]["diagnostics"] = "a warning"
+        self.check("lua, project: the head gives 2 different diagnostics for a.c")
+
+    def test_two_versions_of_llvm(self):
+        self.results["toolchain"]["head"] = {**TOOLCHAIN, "llvm_dir": "/other"}
+        self.check("the revisions were not built with the same llvm_dir: /llvm/cmake, /other")
 
 
 if __name__ == "__main__":

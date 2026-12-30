@@ -54,3 +54,59 @@ def verdict(change, noise):
     if low > widest:
         return "regressed"
     return "stable" if max(widest, -low, high) <= MARGIN else "unclear"
+
+
+# ---- Checks -------------------------------------------------------------------------------------
+
+def label(corpus, options, threads):
+    return f"{corpus}, {options}, {threads} thread(s)"
+
+
+def first_line(text):
+    return (text.splitlines() or [""])[0]
+
+
+def problems(results):
+    """Why the results are not whole. A slower revision, or one that gives other modules or
+    diagnostics, is none of these."""
+    # In order and once each: a source that fails does so in every repetition.
+    found, given = {}, {}
+    sides = ("base", "base again", "head")
+    for configuration in results["configurations"]:
+        corpus, options, threads = configuration
+        units = results["corpora"][corpus]["units"]
+        runs = [run for run in results["runs"]
+                if [run["corpus"], run["options"], run["threads"]] == configuration]
+        expected = results["repetitions"] * len(sides)
+        if len(runs) < expected:
+            found[f"{label(*configuration)}: {expected - len(runs)} of {expected} runs are "
+                  "missing"] = True
+        for run in runs:
+            name = f"{label(*configuration)}, repetition {run['repetition'] + 1}, {run['side']}"
+            if "sources" not in run:
+                found[f"{name}: exited with {run['exit']}: {first_line(run['error'])}"] = True
+                continue
+            if len(run["sources"]) < len(units):
+                found[f"{name}: {len(run['sources'])} of {len(units)} sources"] = True
+            revision = run["side"].split()[0]
+            for unit, source in zip(units, run["sources"]):
+                file = unit["file"].rsplit("/", 1)[-1]
+                if not source["ok"]:
+                    found[f"{corpus}, {options}: {file} does not compile with the {revision}: "
+                          f"{first_line(source['diagnostics'])}"] = True
+                elif source["bitcode"] is None:
+                    found[f"{corpus}, {options}: {file} compiles with the {revision} and gives "
+                          "no bitcode"] = True
+                for kind in ("bitcode", "diagnostics"):
+                    given.setdefault((corpus, options, revision, file, kind),
+                                     set()).add(source[kind])
+    for (corpus, options, revision, file, kind), values in given.items():
+        if len(values) > 1:
+            found[f"{corpus}, {options}: the {revision} gives {len(values)} different "
+                  f"{kind.rstrip('s')}s for {file}"] = True
+    base, head = results["toolchain"]["base"], results["toolchain"]["head"]
+    for key in base:
+        if base[key] != head[key]:
+            found[f"the revisions were not built with the same {key}: {base[key]}, "
+                  f"{head[key]}"] = True
+    return list(found)
