@@ -325,7 +325,7 @@ class Output(unittest.TestCase):
     def test_the_same_modules_and_diagnostics(self):
         report = compile_report.markdown(whole_results())
         self.assertIn("**Output:** 2 of 2 compilations give the same bitcode, and 2 the same "
-                      "diagnostics.", report)
+                      "diagnostics. Compilations with diagnostics: 0.", report)
         self.assertIn("| lua | project | 2 | 2 | 0 | 0 | 0 | 2 |", report)
         self.assertNotIn("```diff", report)
 
@@ -339,7 +339,7 @@ class Output(unittest.TestCase):
         report = compile_report.markdown(results)
         self.assertIn("**Performance:** 0 improved, 0 regressed, 3 stable, 0 unclear.", report)
         self.assertIn("**Output:** 0 of 2 compilations give the same bitcode, and 1 the same "
-                      "diagnostics.", report)
+                      "diagnostics. Compilations with diagnostics: 1.", report)
         self.assertIn("| lua | project | 2 | 0 | 1 | 1 | 0 | 1 |", report)
         self.assertIn("`a.c`, lua, project: other debug information only\n\n"
                       "```diff\n-!1 = 2\n+!1 = 3\n```", report)
@@ -356,7 +356,8 @@ class Output(unittest.TestCase):
                 run["sources"][1].update(ok=False, bitcode=None, diagnostics="b.c:1: error: x")
         report = compile_report.markdown(results)
         self.assertIn("**Output:** 1 of 2 compilations give the same bitcode, and 1 the same "
-                      "diagnostics; 1 not compared.", report)
+                      "diagnostics; 1 not compared. Compilations with diagnostics: 1.",
+                      report)
         self.assertIn("| lua | project | 2 | 1 | 0 | 0 | 1 | 1 |", report)
         self.assertIn("`b.c`, lua, project: other diagnostics", report)
 

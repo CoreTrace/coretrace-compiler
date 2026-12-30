@@ -196,17 +196,22 @@ def compare_modules(tools, base, head):
     return {"kind": "debug" if whole else "other", "first": whole}
 
 
-def compare_diagnostics(results):
-    """The sources whose diagnostics differ, with the lines that only one revision gives. Each
-    revision gives the same ones in all its runs, or the results are not whole."""
+def diagnostics_given(results):
+    """The diagnostics of each source, by corpus, options and file, then by side. Each revision
+    gives the same ones in all its runs, or the results are not whole."""
     given = {}
     for run in results["runs"]:
         units = results["corpora"][run["corpus"]]["units"]
         for unit, source in zip(units, run.get("sources", [])):
             by_side = given.setdefault((run["corpus"], run["options"], unit["file"]), {})
             by_side.setdefault(run["side"], source["diagnostics"])
+    return given
+
+
+def compare_diagnostics(results):
+    """The sources whose diagnostics differ, with the lines that only one revision gives."""
     found = []
-    for (corpus, options, file), texts in given.items():
+    for (corpus, options, file), texts in diagnostics_given(results).items():
         if "base" in texts and "head" in texts and texts["base"] != texts["head"]:
             # The first two lines name the texts.
             lines = list(difflib.unified_diff(texts["base"].splitlines(),
@@ -291,8 +296,11 @@ def output(results):
     for entry in diagnostics:
         listed += difference(entry, "other diagnostics", entry["lines"])
     every, same, _, _, left, agreed = map(sum, zip(*counts.values()))
+    # Sources that give no diagnostic show little of what a revision changes in them.
+    telling = sum(any(texts.values()) for texts in diagnostics_given(results).values())
     summary = (f"**Output:** {same} of {every} compilations give the same bitcode, and {agreed} "
-               f"the same diagnostics{f'; {left} not compared' if left else ''}.")
+               f"the same diagnostics{f'; {left} not compared' if left else ''}. "
+               f"Compilations with diagnostics: {telling}.")
     lines = ["## Output", ""]
     lines += table(["corpus", "options", "sources", "same bitcode", "other debug information",
                     "other, to examine", "not compared", "same diagnostics"],
