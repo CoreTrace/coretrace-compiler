@@ -255,7 +255,8 @@ def measure(program, units, options, threads, directory):
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          errors="replace")
     if ran.returncode != 0:
-        return {"exit": ran.returncode, "error": ran.stdout.strip()[-2000:]}
+        # From its start: the message of an assertion comes before the stack.
+        return {"exit": ran.returncode, "error": ran.stdout.strip()[:4000]}
     whole, *each = [line.split() for line in (directory / "result.txt").read_text().splitlines()]
     sources = []
     for index, (ok, seconds) in enumerate(each):
@@ -352,6 +353,7 @@ def run_command(options, out, command):
     names = {"base": options.base or last_release(options.head), "head": options.head}
     for name in names.values():
         check(name, out)
+    out.mkdir(parents=True, exist_ok=True)
     work = out / "work"
     revisions = {side: sources_of(name, work / side / "sources") for side, name in names.items()}
     programs, toolchain = {}, {}
@@ -376,8 +378,8 @@ def run_command(options, out, command):
                "outputs": []}
     try:
         measure_all(results, programs, out, lambda: save(out, results))
-    except KeyboardInterrupt:
-        print("interrupted")
+    except (KeyboardInterrupt, OSError, subprocess.CalledProcessError) as error:
+        results["stopped"] = str(error) or "interrupted"
     code = write_report(out, results)
     if code == 0:
         shutil.rmtree(work)
@@ -410,8 +412,8 @@ def main(arguments):
     out = options.out.resolve()
     if options.command == "report":
         return report_command(out)
-    if options.repetitions < 1:
-        parser.error("at least one repetition")
+    if options.repetitions < 1 or options.repetitions % len(SIDES):
+        parser.error("--repetitions takes a multiple of 3, for the turns to be even")
     return run_command(options, out, shlex.join(["compile_time.py", *arguments]))
 
 

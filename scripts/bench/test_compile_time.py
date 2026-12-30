@@ -229,7 +229,7 @@ commands, threads, directory = sys.argv[1:]
 lines = [line.split("\\t") for line in open(commands).read().splitlines()]
 for index, line in enumerate(lines):
     if "crash.c" in line:
-        sys.exit("a crash")
+        sys.exit("an assertion\\n" + "a frame\\n" * 1000)
     if "bad.c" not in line:
         pathlib.Path(line[-1]).write_text(" ".join(line[:-1]))
     pathlib.Path(directory, "%%d.txt" %% index).write_text("about " + line[-3])
@@ -270,7 +270,14 @@ class Measure(TemporaryDirectory):
 
     def test_a_crash_gives_no_measure_even_after_a_run_that_did(self):
         self.measure("a.c")
-        self.assertEqual(self.measure("a.c", "crash.c"), {"exit": 1, "error": "a crash"})
+        crash = self.measure("a.c", "crash.c")
+        self.assertEqual(sorted(crash), ["error", "exit"])
+        self.assertEqual((crash["exit"], crash["error"][:20]), (1, "an assertion\na frame"))
+        self.assertLess(len(crash["error"]), 5000)
+
+    def test_a_run_keeps_nothing_of_the_one_before(self):
+        self.measure("a.c")
+        self.assertIsNone(self.measure("bad.c")["sources"][0]["bitcode"])
 
 
 class Turns(TemporaryDirectory):
@@ -474,7 +481,13 @@ class Command(TemporaryDirectory):
         self.assertEqual((code, len(results["runs"])), (1, 19))
         self.assertEqual({row["verdict"] for row in results["comparisons"]}, {"unclear"})
         self.assertIn("**These results are not whole: they announce no change.**", report)
-        self.assertIn("runs are missing", printed)
+        self.assertIn("the runs stopped: interrupted", printed)
+
+    def test_what_stops_the_runs_is_in_the_report(self):
+        error = OSError(28, "No space left on device")
+        with mock.patch.object(compile_time, "measure", side_effect=error):
+            self.assertEqual(self.run_command()[0], 1)
+        self.assertIn("the runs stopped: [Errno 28] No space left on device", self.read()[1])
 
     def test_the_report_is_written_again_without_running_anything(self):
         self.run_command("--quick")
@@ -491,10 +504,11 @@ class Command(TemporaryDirectory):
         (self.out / "results.json").write_text(json.dumps(results))
         self.assertEqual(self.command("report")[0], 1)
 
-    def test_no_repetition_at_all_is_refused(self):
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as error:
-            self.run_command("--repetitions", "0")
-        self.assertIn("at least one repetition", error.getvalue())
+    def test_a_count_that_breaks_the_rotation_is_refused(self):
+        for count in ("0", "-3", "7"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as error:
+                self.run_command("--repetitions", count)
+            self.assertIn("a multiple of 3", error.getvalue())
 
     def test_a_report_without_results_says_so(self):
         with self.assertRaisesRegex(SystemExit, "no results in"):
