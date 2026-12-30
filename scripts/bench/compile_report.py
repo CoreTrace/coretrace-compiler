@@ -9,6 +9,9 @@ import subprocess
 
 # In percent. It helps to read the report and refuses nothing.
 MARGIN = 2.0
+# What each repetition runs. The base against itself gives the noise of the machine.
+SIDES = ("base", "base again", "head")
+METRICS = {"seconds": "Time", "cpu": "CPU time", "peak_kib": "Peak memory"}
 
 
 # ---- Statistics ---------------------------------------------------------------------------------
@@ -74,13 +77,12 @@ def problems(results):
     diagnostics, is none of these."""
     # In order and once each: a source that fails does so in every repetition.
     found, given = {}, {}
-    sides = ("base", "base again", "head")
     for configuration in results["configurations"]:
         corpus, options, threads = configuration
         units = results["corpora"][corpus]["units"]
         runs = [run for run in results["runs"]
                 if [run["corpus"], run["options"], run["threads"]] == configuration]
-        expected = results["repetitions"] * len(sides)
+        expected = results["repetitions"] * len(SIDES)
         if len(runs) < expected:
             found[f"{label(*configuration)}: {expected - len(runs)} of {expected} runs are "
                   "missing"] = True
@@ -113,6 +115,35 @@ def problems(results):
             found[f"the revisions were not built with the same {key}: {base[key]}, "
                   f"{head[key]}"] = True
     return list(found)
+
+
+# ---- Performance --------------------------------------------------------------------------------
+
+def summarize(results):
+    """How each measure changes from the base to the head. Results that are not whole announce no
+    change: what is missing could be what would have contradicted it."""
+    whole = not problems(results)
+    rows = []
+    for configuration in results["configurations"]:
+        repetitions = {}
+        for run in results["runs"]:
+            if [run["corpus"], run["options"], run["threads"]] == configuration \
+                    and "seconds" in run:
+                repetitions.setdefault(run["repetition"], {})[run["side"]] = run
+        whole_ones = [runs for runs in repetitions.values() if len(runs) == len(SIDES)]
+        for metric in METRICS if whole_ones else ():
+            values = {side: [runs[side][metric] for runs in whole_ones] for side in SIDES}
+            change, noise = (interval([100 * (other / base - 1) for base, other in
+                                       zip(values["base"], values[side])])
+                             for side in ("head", "base again"))
+            corpus, options, threads = configuration
+            rows.append({"corpus": corpus, "options": options, "threads": threads,
+                         "metric": metric, "repetitions": len(whole_ones),
+                         "base": statistics.median(values["base"]),
+                         "head": statistics.median(values["head"]),
+                         "change": change, "noise": noise,
+                         "verdict": verdict(change, noise) if whole else "unclear"})
+    return rows
 
 
 # ---- What the revisions give --------------------------------------------------------------------

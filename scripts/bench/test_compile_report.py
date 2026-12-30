@@ -234,5 +234,40 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(compile_report.compare_diagnostics(results), [])
 
 
+class Summary(unittest.TestCase):
+    def time(self, results):
+        return next(row for row in compile_report.summarize(results) if row["metric"] == "seconds")
+
+    def test_each_measure_has_its_medians_its_change_and_its_verdict(self):
+        results = whole_results(lambda side, repetition: 9.0 if side == "head" else 10.0)
+        row = self.time(results)
+        self.assertEqual((row["base"], row["head"], row["repetitions"]), (10, 9, 6))
+        for value in row["change"]:
+            self.assertAlmostEqual(value, -10)
+        self.assertEqual((row["noise"], row["verdict"]), ((0, 0, 0), "improved"))
+        self.assertEqual([row["metric"] for row in compile_report.summarize(results)],
+                         ["seconds", "cpu", "peak_kib"])
+
+    def test_the_runs_of_one_repetition_are_paired(self):
+        # The machine slows down twofold: each repetition still gives the same change.
+        row = self.time(whole_results(lambda side, repetition: (repetition + 1) *
+                                      (1.1 if side == "head" else 1)))
+        self.assertAlmostEqual(row["change"][1], 10)
+        self.assertAlmostEqual(row["change"][2], 10)
+        self.assertEqual(row["verdict"], "regressed")
+
+    def test_results_that_are_not_whole_never_announce_a_change(self):
+        results = whole_results(lambda side, repetition: 1.0 if side == "head" else 10.0, 9)
+        self.assertEqual(self.time(results)["verdict"], "improved")
+        del results["runs"][-1]
+        row = self.time(results)
+        self.assertEqual((row["repetitions"], row["verdict"]), (8, "unclear"))
+
+    def test_a_measure_without_one_whole_repetition_is_left_out(self):
+        results = whole_results()
+        results["runs"] = results["runs"][:2]
+        self.assertEqual(compile_report.summarize(results), [])
+
+
 if __name__ == "__main__":
     unittest.main()

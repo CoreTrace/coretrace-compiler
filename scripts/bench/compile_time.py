@@ -14,14 +14,13 @@ import zipfile
 from pathlib import Path
 
 import compile_report
+from compile_report import SIDES
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 # Two paths in compilerlib: it hands a plain compilation to Clang's driver, and runs the jobs
 # itself with --ct-optnone. Each set follows the options of the project.
 OPTIONS = {"project": [],
            "optnone": ["-O0", "-g", "-fno-discard-value-names", "--ct-optnone"]}
-# What each repetition runs. The base against itself gives the noise of the machine.
-SIDES = ("base", "base again", "head")
 
 
 def sha256(path):
