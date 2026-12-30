@@ -3,6 +3,7 @@
 """Tests of compile_report.py: python3 scripts/bench/test_compile_report.py"""
 
 import copy
+import json
 import os
 import subprocess
 import tempfile
@@ -30,6 +31,8 @@ def whole_results(seconds=lambda side, repetition: 1.0, repetitions=6):
         "outputs": [{"corpus": "lua", "options": "project", "file": f"/lua/{name}.c",
                      "kind": "same", "first": None} for name in ("a", "b")],
         "repetitions": repetitions, "configurations": [["lua", "project", 1]],
+        "options": {"project": [], "optnone": ["-O0", "-g", "-fno-discard-value-names",
+                                               "--ct-optnone"]},
         "corpora": {"lua": {"origin": "https://example.com/lua.tar.gz", "digest": "sha256 0",
                             "units": [{"file": "/lua/a.c", "arguments": ["-O2"]},
                                       {"file": "/lua/b.c", "arguments": ["-O2"]}]}},
@@ -352,6 +355,45 @@ class Output(unittest.TestCase):
                 run["sources"][0]["diagnostics"] = "".join(f"line {n}\n" for n in range(30))
         report = compile_report.markdown(results)
         self.assertIn("+line 9\nand 20 more lines\n```", report)
+
+
+class Conditions(unittest.TestCase):
+    def setUp(self):
+        self.results = whole_results(lambda side, repetition: 1 + repetition / 100)
+
+    def test_what_reproduces_the_results_is_in_the_report(self):
+        self.results["configurations"].append(["lua", "optnone", 1])
+        report = compile_report.markdown(self.results)
+        for expected in ("1" * 40, "2" * 40, "d1", "d2", "Linux", "EPYC", "20.1.8",
+                         "Clang 20.1.8", "https://example.com/lua.tar.gz", "sha256 0",
+                         "compile_time.py run --base v1 --head .", "2026-12-30",
+                         "`-O2 -O0 -g -fno-discard-value-names --ct-optnone -emit-llvm -c`"):
+            self.assertIn(expected, report)
+
+    def test_local_changes_are_said_at_the_top_and_named(self):
+        self.results["head"]["modified"] = [" M src/a.cpp", "?? new.cpp"]
+        lines = compile_report.markdown(self.results).splitlines()
+        self.assertEqual(lines[0],
+                         "# Compilation time: `v1` (1111111) → `.` (2222222 and 2 local changes)")
+        self.assertIn("| local changes | none | ` M src/a.cpp`, `?? new.cpp` |", lines)
+
+    def test_each_run_is_in_the_report(self):
+        report = compile_report.markdown(self.results)
+        self.assertIn("| lua | project | 1 | base again | Time (s) | "
+                      "1.00 1.01 1.02 1.03 1.04 1.05 |", report)
+        self.assertIn("| lua | project | 1 | head | Peak memory (MiB) | 100 100 100 100 100 100 |",
+                      report)
+
+    def test_a_run_without_measure_keeps_its_place(self):
+        run = self.results["runs"][3]
+        del run["seconds"], run["sources"]
+        run.update(exit=1, error="")
+        self.assertIn("| base | Time (s) | 1.00 - 1.02 1.03 1.04 1.05 |",
+                      compile_report.markdown(self.results))
+
+    def test_the_results_read_again_give_the_same_report(self):
+        self.assertEqual(compile_report.markdown(json.loads(json.dumps(self.results))),
+                         compile_report.markdown(self.results))
 
 
 if __name__ == "__main__":

@@ -203,21 +203,21 @@ def compare_diagnostics(results):
 # ---- Report -------------------------------------------------------------------------------------
 
 ICONS = {"improved": "🟢", "regressed": "🔴", "stable": "⚪", "unclear": "🟡"}
-LEGEND = f"""Less is better. *Change* goes from the base to the head: the centre of the paired
-changes of the repetitions, with its exact 95 % interval (Hodges-Lehmann, Wilcoxon's signed-rank
-test); it is not the change of the two medians. *Noise* is the largest bound of the same interval
-between the two runs of the base. The first rule that holds decides:
-
-1. 🟡 unclear: fewer than 6 repetitions, or results that are not whole;
-2. 🟢 improved, 🔴 regressed: the whole interval lies beyond the noise, even within ±{MARGIN:.0f} %;
-3. ⚪ stable: the interval and the noise lie within ±{MARGIN:.0f} %;
-4. 🟡 unclear: the rest.
-
-The interval takes the repetitions for independent and their changes for symmetric around their
-centre. The noise is the one of this machine during these runs: it does not show what the layout of
-another program costs or saves, nor anything else that both runs of the base share. About one
-interval in twenty leaves 0 out by chance; the noise makes a false verdict rarer than that.
-"""
+LEGEND = [
+    "Less is better. *Change* goes from the base to the head: the centre of the paired changes of "
+    "the repetitions, with its exact 95 % interval (Hodges-Lehmann, Wilcoxon's signed-rank test); "
+    "it is not the change of the two medians. *Noise* is the largest bound of the same interval "
+    "between the two runs of the base. The first rule that holds decides:", "",
+    "1. 🟡 unclear: fewer than 6 repetitions, or results that are not whole;",
+    f"2. 🟢 improved, 🔴 regressed: the whole interval lies beyond the noise, even within "
+    f"±{MARGIN:.0f} %;",
+    f"3. ⚪ stable: the interval and the noise lie within ±{MARGIN:.0f} %;",
+    "4. 🟡 unclear: the rest.", "",
+    "The interval takes the repetitions for independent and their changes for symmetric around "
+    "their centre. The noise is the one of this machine during these runs: it does not show what "
+    "the layout of another program costs or saves, nor anything else that both runs of the base "
+    "share. About one interval in twenty leaves 0 out by chance; the noise makes a false verdict "
+    "rarer than that.", ""]
 
 
 def table(header, rows):
@@ -243,7 +243,7 @@ def performance(rows):
         header = ["corpus", "options", "threads", "base", "head", "change, 95 % interval",
                   "noise", "verdict"]
         lines += [f"### {title}", "", *table(header, cells)]
-    return lines + [LEGEND]
+    return lines + LEGEND
 
 
 def difference(entry, what, lines):
@@ -284,10 +284,61 @@ def output(results):
     return summary, lines
 
 
+def conditions(results):
+    """What it takes to measure the same again."""
+    revisions = [results[side] for side in ("base", "head")]
+    toolchains = [results["toolchain"][side] for side in ("base", "head")]
+    rows = [["name", *(f"`{revision['name']}`" for revision in revisions)],
+            ["commit", *(revision["sha"] for revision in revisions)],
+            ["local changes", *(", ".join(f"`{change}`" for change in revision["modified"]) or
+                                "none" for revision in revisions)],
+            ["SHA-256 of the sources", *(revision["digest"] for revision in revisions)],
+            *([key, *(toolchain[key] for toolchain in toolchains)] for key in toolchains[0])]
+    machine = results["machine"]
+    lines = ["## Conditions", "", *table(["", "base", "head"], rows),
+             f"- Machine: {machine['processor']}, {machine['cpus']} CPUs, {machine['system']}",
+             f"- Python {machine['python']}, {results['repetitions']} repetitions, from "
+             f"{results['started']}", f"- Command: `{results['command']}`", ""]
+    lines += table(["corpus", "sources", "origin", "digest"],
+                   [[name, len(corpus["units"]), corpus["origin"], corpus["digest"]]
+                    for name, corpus in results["corpora"].items()])
+    options = []
+    for corpus, name in dict.fromkeys((corpus, name) for corpus, name, _ in
+                                      results["configurations"]):
+        each = {" ".join([*unit["arguments"], *results["options"][name], "-emit-llvm", "-c"])
+                for unit in results["corpora"][corpus]["units"]}
+        options.append([corpus, name, "<br>".join(f"`{one}`" for one in sorted(each))])
+    return lines + table(["corpus", "options", "arguments"], options)
+
+
+def each_run(results):
+    """Every measure, in the order of the repetitions."""
+    rows = []
+    for configuration in results["configurations"]:
+        for side in SIDES:
+            runs = {run["repetition"]: run for run in results["runs"] if [
+                run["corpus"], run["options"], run["threads"], run["side"]] ==
+                [*configuration, side]}
+            for metric, title in METRICS.items():
+                peak = metric == "peak_kib"
+                values = ["-" if metric not in runs.get(repetition, {}) else
+                          f"{runs[repetition][metric] / 1024:.0f}" if peak else
+                          f"{runs[repetition][metric]:.2f}"
+                          for repetition in range(results["repetitions"])]
+                rows.append([*configuration, side, f"{title} ({'MiB' if peak else 's'})",
+                             " ".join(values)])
+    return ["<details><summary>Each run</summary>", "",
+            *table(["corpus", "options", "threads", "side", "measure", "repetitions"], rows),
+            "</details>", ""]
+
+
 def markdown(results):
     """The report, from the results alone."""
-    names = [f"`{results[side]['name']}` ({results[side]['sha'][:7]})" for side in
-             ("base", "head")]
+    names = []
+    for side in ("base", "head"):
+        revision = results[side]
+        local = f" and {len(revision['modified'])} local changes" if revision["modified"] else ""
+        names.append(f"`{revision['name']}` ({revision['sha'][:7]}{local})")
     lines = [f"# Compilation time: {names[0]} → {names[1]}", ""]
     if found := problems(results):
         lines += ["> **These results are not whole: they announce no change.**", ">",
@@ -295,5 +346,6 @@ def markdown(results):
     rows = summarize(results)
     counts = ", ".join(f"{sum(row['verdict'] == name for row in rows)} {name}" for name in ICONS)
     summary, given = output(results)
-    lines += [f"**Performance:** {counts}.", "", summary, "", *performance(rows), *given]
+    lines += [f"**Performance:** {counts}.", "", summary, "", *performance(rows), *given,
+              *conditions(results), *each_run(results)]
     return "\n".join(lines)
