@@ -179,7 +179,7 @@ def sources_of(name, directory, repository=REPOSITORY):
     """Writes the sources of a revision into the directory, and says which they are. The name of a
     directory stands for its sources as they are, with the changes that are not committed."""
     place, sha = located(name, repository)
-    modified, diff = [], ""
+    modified = []
     if place == repository:
         directory.mkdir(parents=True)
         with tarfile.open(fileobj=io.BytesIO(git(repository, "archive", sha))) as archive:
@@ -190,14 +190,12 @@ def sources_of(name, directory, repository=REPOSITORY):
                 ["git", "-C", str(root), "check-ignore", "-q", str(directory)]).returncode != 0:
             sys.exit(f"{directory} lies among the sources to measure, and git does not ignore it")
         modified = local_changes(root)
-        diff = git(root, "diff", "HEAD").decode(errors="replace")
         for path in git(root, "ls-files", "-z", "--cached", "--others",
                         "--exclude-standard").decode().split("\0"):
             if (root / path).is_file():
                 (directory / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(root / path, directory / path)
-    return {"name": name, "sha": sha, "digest": digest_of(directory),
-            "modified": modified, "diff": diff}
+    return {"name": name, "sha": sha, "digest": digest_of(directory), "modified": modified}
 
 
 def build(sources, directory, log, jobs, cmake=()):
@@ -347,6 +345,8 @@ def run_command(options, out, command):
     revisions = {side: sources_of(name, work / side / "sources") for side, name in names.items()}
     programs, toolchain = {}, {}
     for side in ("base", "head"):
+        if revisions[side]["modified"]:  # No commit holds them.
+            shutil.make_archive(str(out / f"{side}-sources"), "gztar", work / side / "sources")
         print(f"building the {side}, {revisions[side]['sha']}", flush=True)
         programs[side], toolchain[side] = build(work / side / "sources", work / side / "build",
                                                 out / f"{side}.log", options.jobs, options.cmake)

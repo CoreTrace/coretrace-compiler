@@ -25,8 +25,8 @@ def whole_results(seconds=lambda side, repetition: 1.0, repetitions=6):
             for repetition in range(repetitions) for side in ("base", "base again", "head")]
     return copy.deepcopy({
         "schema": 1, "command": "compile_time.py run --base v1 --head .", "started": "2026-12-30",
-        "base": {"name": "v1", "sha": "1" * 40, "digest": "d1", "modified": [], "diff": ""},
-        "head": {"name": ".", "sha": "2" * 40, "digest": "d2", "modified": [], "diff": ""},
+        "base": {"name": "v1", "sha": "1" * 40, "digest": "d1", "modified": []},
+        "head": {"name": ".", "sha": "2" * 40, "digest": "d2", "modified": []},
         "machine": {"system": "Linux", "processor": "EPYC", "cpus": 4, "python": "3.12.3"},
         "outputs": [{"corpus": "lua", "options": "project", "file": f"/lua/{name}.c",
                      "kind": "same", "first": None} for name in ("a", "b")],

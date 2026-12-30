@@ -172,8 +172,6 @@ class Revisions(TemporaryDirectory):
         self.assertFalse((directory / "build").exists())
         self.assertEqual((revision["sha"], revision["modified"]),
                          (self.second, [" M a.cpp", "?? new.cpp"]))
-        self.assertIn("-second\n", revision["diff"])
-        self.assertIn("+local\n", revision["diff"])
 
     def test_each_new_file_is_named_whatever_the_settings_of_git(self):
         self.git("config", "status.showUntrackedFiles", "no")
@@ -387,7 +385,7 @@ class Command(TemporaryDirectory):
         program = self.root / "compile_all"
         program.write_text(FAKE)
         program.chmod(0o755)
-        revision = {"name": "v1", "sha": "1" * 40, "digest": "d", "modified": [], "diff": ""}
+        revision = {"name": "v1", "sha": "1" * 40, "digest": "d", "modified": []}
         toolchain = {"llvm": "20.1.8", "tools": "/llvm/bin"}
         corpus = {"origin": "https://example.com", "digest": "sha256 0", "units": units("a.c")}
         for name, value in {"sources_of": revision, "build": (program, toolchain),
@@ -429,6 +427,18 @@ class Command(TemporaryDirectory):
         self.assertEqual((results["repetitions"], len(results["corpora"]["catch2"]["units"])),
                          (1, 6))
         self.fetch_sqlite.assert_not_called()
+
+    def test_the_sources_that_no_commit_holds_are_kept(self):
+        def sources_of(name, directory):
+            directory.mkdir(parents=True)
+            (directory / "new.cpp").write_text(name)
+            return {**self.sources_of.return_value, "modified": ["?? new.cpp"] if name == "." else []}
+
+        self.sources_of.side_effect = sources_of
+        self.command("run", "--base", "v1", "--head", ".", "--quick")
+        with tarfile.open(self.out / "head-sources.tar.gz") as archive:
+            self.assertEqual(archive.extractfile("./new.cpp").read(), b".")
+        self.assertFalse((self.out / "base-sources.tar.gz").exists())
 
     def test_the_base_is_the_last_release_unless_one_is_given(self):
         with mock.patch.object(compile_time, "last_release", return_value="v0") as last_release:
