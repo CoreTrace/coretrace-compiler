@@ -791,8 +791,9 @@ jobs:
               echo "$(basename "$program") is $(readlink -f "$program")"
             done
             LD_LIBRARY_PATH=$libraries "$tree/bin/clang" --version | head -1
+            # They hold Clang themselves: of the shared libraries, they only take LLVM's.
             test "$(LD_LIBRARY_PATH=$libraries ldd "$tree/bin/c-index-test" |
-              grep -cE "lib(LLVM|clang-cpp|clang-20)\\.so\\S* => $libraries/")" = 3
+              grep -cE "lib(LLVM|clang-20)\\.so\\S* => $libraries/")" = 2
           fi
           LD_LIBRARY_PATH=$libraries "$tree/bin/opt" --version | grep 'LLVM version'
           start=$(date +%s)
