@@ -342,5 +342,106 @@ pathlib.Path(sys.argv[3], "result.txt").write_text("1 1 1\\n1 1\\n")
         self.assertTrue(all(compile_time.machine().values()), compile_time.machine())
 
 
+class Command(TemporaryDirectory):
+    """The whole command, with a program that stands for compile_all of both revisions."""
+
+    def setUp(self):
+        super().setUp()
+        self.out = self.root / "out"
+        program = self.root / "compile_all"
+        program.write_text(FAKE)
+        program.chmod(0o755)
+        revision = {"name": "v1", "sha": "1" * 40, "digest": "d", "modified": [], "diff": ""}
+        toolchain = {"llvm": "20.1.8", "tools": "/llvm/bin"}
+        corpus = {"origin": "https://example.com", "digest": "sha256 0", "units": units("a.c")}
+        for name, value in {"sources_of": revision, "build": (program, toolchain),
+                            "clang_of": "clang version 20.1.8", "fetch_lua": corpus,
+                            "fetch_sqlite": corpus, "fetch_catch2": corpus}.items():
+            patch = mock.patch.object(compile_time, name, return_value=value)
+            setattr(self, name, patch.start())
+            self.addCleanup(patch.stop)
+
+    def command(self, *arguments):
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            code = compile_time.main([*arguments, "--out", str(self.out)])
+        return code, printed.getvalue()
+
+    def run_command(self, *more):
+        return self.command("run", "--base", "v1", "--head", "v1", *more)
+
+    def read(self):
+        return (json.loads((self.out / "results.json").read_text()),
+                (self.out / "report.md").read_text())
+
+    def test_whole_results_succeed(self):
+        with mock.patch.object(compile_time, "configurations",
+                               return_value=[["lua", "project", 1], ["sqlite", "optnone", 1]]):
+            code, printed = self.run_command("--repetitions", "6")
+        results, report = self.read()
+        self.assertEqual((code, results["schema"], results["problems"]), (0, 1, []))
+        self.assertEqual(len(results["runs"]), 6 * 3 * 2)
+        self.assertEqual({row["verdict"] for row in results["comparisons"]}, {"stable"})
+        self.assertIn("0 improved, 0 regressed, 6 stable, 0 unclear", report)
+        self.assertIn("0 improved, 0 regressed, 6 stable, 0 unclear", printed)
+        self.assertFalse((self.out / "work").exists())
+
+    def test_the_quick_mode_runs_once_on_a_few_sources(self):
+        self.fetch_catch2.return_value = {**self.fetch_catch2.return_value,
+                                          "units": units(*"abcdefgh")}
+        self.assertEqual(self.run_command("--quick")[0], 0)
+        results, _ = self.read()
+        self.assertEqual((results["repetitions"], len(results["corpora"]["catch2"]["units"])),
+                         (1, 6))
+        self.fetch_sqlite.assert_not_called()
+
+    def test_a_directory_that_holds_other_results_is_refused(self):
+        self.out.mkdir()
+        (self.out / "results.json").write_text("older")
+        with self.assertRaisesRegex(SystemExit, "out is not empty"):
+            self.run_command("--quick")
+        self.assertEqual((self.out / "results.json").read_text(), "older")
+
+    def test_an_interrupted_command_keeps_its_runs_and_announces_nothing(self):
+        measure, calls = compile_time.measure, []
+
+        def interrupted(*arguments):
+            calls.append(arguments)
+            if len(calls) == 20:
+                raise KeyboardInterrupt
+            return measure(*arguments)
+
+        with mock.patch.object(compile_time, "measure", side_effect=interrupted):
+            code, printed = self.run_command()
+        results, report = self.read()
+        self.assertEqual((code, len(results["runs"])), (1, 19))
+        self.assertEqual({row["verdict"] for row in results["comparisons"]}, {"unclear"})
+        self.assertIn("**These results are not whole: they announce no change.**", report)
+        self.assertIn("runs are missing", printed)
+
+    def test_the_report_is_written_again_without_running_anything(self):
+        self.run_command("--quick")
+        results, report = self.read()
+        (self.out / "report.md").unlink()
+        with mock.patch.object(compile_time.subprocess, "run", side_effect=AssertionError):
+            self.assertEqual(self.command("report")[0], 0)
+        self.assertEqual(self.read(), (results, report))
+
+    def test_the_report_of_results_that_are_not_whole_fails_too(self):
+        self.run_command("--quick")
+        results, _ = self.read()
+        del results["runs"][0]
+        (self.out / "results.json").write_text(json.dumps(results))
+        self.assertEqual(self.command("report")[0], 1)
+
+    def test_no_repetition_at_all_is_refused(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as error:
+            self.run_command("--repetitions", "0")
+        self.assertIn("at least one repetition", error.getvalue())
+
+    def test_a_report_without_results_says_so(self):
+        with self.assertRaisesRegex(SystemExit, "no results in"):
+            self.command("report")
+
+
 if __name__ == "__main__":
     unittest.main()

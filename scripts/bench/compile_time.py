@@ -1,7 +1,27 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Compares two revisions of compilerlib: compilation time, memory, and what they give."""
+"""Compares two revisions of compilerlib: compilation time, memory, and what they give.
 
+  compile_time.py run --base REVISION --head REVISION --out DIR [--quick] [--repetitions N]
+                      [--jobs N] [--cmake=ARGUMENT ...]
+  compile_time.py report --out DIR
+
+A revision is a tag, a branch, a commit, or a directory of compilerlib's sources, taken with its
+changes that are not committed. run builds bench/compile_time against each one with the same LLVM,
+then compiles Lua, SQLite and half of Catch2 outside instrumentation, without and with
+--ct-optnone. In each repetition the base runs twice, which gives the noise of the machine.
+
+DIR must be empty. It receives results.json, saved after each run, report.md, the logs of the
+builds and, in bitcode/, the modules that differ. report writes report.md again from results.json
+alone. Both fail when the results are not whole, never because a revision is slower or gives
+something else.
+
+--quick checks that everything works, in one repetition on a few sources: it cannot conclude. A
+whole run keeps the machine busy for about half an hour.
+"""
+
+import argparse
+import datetime
 import hashlib
 import io
 import json
@@ -10,6 +30,7 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -269,3 +290,94 @@ def measure_all(results, programs, out, save):
                     run_directory.rename(kept / side)
                     if side == "head":
                         compare_outputs(results, corpus, options, kept)
+
+
+# ---- Command ------------------------------------------------------------------------------------
+
+def save(out, results):
+    """Replaces results.json at once: an interruption leaves the former one whole."""
+    (out / "results.new").write_text(json.dumps(results, indent=1))
+    os.replace(out / "results.new", out / "results.json")
+
+
+def write_report(out, results):
+    """Writes what the runs say, and returns the exit code of the command."""
+    results["problems"] = compile_report.problems(results)
+    results["comparisons"] = compile_report.summarize(results)
+    results["diagnostics"] = compile_report.compare_diagnostics(results)
+    save(out, results)
+    report = compile_report.markdown(results)
+    (out / "report.md").write_text(report, encoding="utf-8")
+    print(report.split("## Performance")[0] + f"See {out / 'report.md'}")
+    return 1 if results["problems"] else 0
+
+
+def run_command(options, out, command):
+    if out.exists() and any(out.iterdir()):
+        sys.exit(f"{out} is not empty: older results could pass for those of this command")
+    work = out / "work"
+    revisions = {side: sources_of(getattr(options, side), work / side / "sources")
+                 for side in ("base", "head")}
+    programs, toolchain = {}, {}
+    for side in ("base", "head"):
+        print(f"building the {side}, {revisions[side]['sha']}", flush=True)
+        programs[side], toolchain[side] = build(work / side / "sources", work / side / "build",
+                                                out / f"{side}.log", options.jobs, options.cmake)
+        toolchain[side]["clang"] = clang_of(programs[side], Path(toolchain[side]["tools"]), work)
+    corpora = {"lua": fetch_lua(work), "catch2": fetch_catch2(work, options.cmake)}
+    if options.quick:
+        for corpus in corpora.values():
+            corpus["units"] = corpus["units"][:6]
+    else:
+        corpora["sqlite"] = fetch_sqlite(work)
+    results = {"schema": 1, "command": command, "machine": machine(), **revisions,
+               "started": datetime.datetime.now(datetime.timezone.utc).isoformat(" ", "seconds"),
+               "toolchain": toolchain, "corpora": corpora, "options": OPTIONS,
+               "configurations": configurations(options.quick),
+               "repetitions": 1 if options.quick else options.repetitions, "runs": [],
+               "outputs": []}
+    try:
+        measure_all(results, programs, out, lambda: save(out, results))
+    except KeyboardInterrupt:
+        print("interrupted")
+    code = write_report(out, results)
+    if code == 0:
+        shutil.rmtree(work)
+    return code
+
+
+def report_command(out):
+    try:
+        results = json.loads((out / "results.json").read_text())
+    except FileNotFoundError:
+        sys.exit(f"no results in {out}")
+    return write_report(out, results)
+
+
+def main(arguments):
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run")
+    run.add_argument("--base", required=True)
+    run.add_argument("--head", required=True)
+    run.add_argument("--repetitions", type=int, default=9,
+                     help="a multiple of 3, for each side to run as often at each place")
+    run.add_argument("--quick", action="store_true")
+    run.add_argument("--jobs", type=int, default=os.cpu_count(), help="for the builds only")
+    run.add_argument("--cmake", action="append", default=[], metavar="ARGUMENT")
+    for command in (run, commands.add_parser("report")):
+        command.add_argument("--out", required=True, type=Path)
+    options = parser.parse_args(arguments)
+    out = options.out.resolve()
+    if options.command == "report":
+        return report_command(out)
+    if options.repetitions < 1:
+        parser.error("at least one repetition")
+    return run_command(options, out, shlex.join(["compile_time.py", *arguments]))
+
+
+if __name__ == "__main__":
+    # A job that GitHub cancels still writes its report.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    sys.exit(main(sys.argv[1:]))
