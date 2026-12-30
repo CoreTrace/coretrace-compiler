@@ -197,3 +197,63 @@ def compare_diagnostics(results):
             found.append({"corpus": corpus, "options": options, "file": file,
                           "lines": [line for line in lines if not line.startswith("@@")]})
     return found
+
+
+# ---- Report -------------------------------------------------------------------------------------
+
+ICONS = {"improved": "🟢", "regressed": "🔴", "stable": "⚪", "unclear": "🟡"}
+LEGEND = f"""Less is better. *Change* goes from the base to the head: the centre of the paired
+changes of the repetitions, with its exact 95 % interval (Hodges-Lehmann, Wilcoxon's signed-rank
+test); it is not the change of the two medians. *Noise* is the largest bound of the same interval
+between the two runs of the base. The first rule that holds decides:
+
+1. 🟡 unclear: fewer than 6 repetitions, or results that are not whole;
+2. 🟢 improved, 🔴 regressed: the whole interval lies beyond the noise, even within ±{MARGIN:.0f} %;
+3. ⚪ stable: the interval and the noise lie within ±{MARGIN:.0f} %;
+4. 🟡 unclear: the rest.
+
+The interval takes the repetitions for independent and their changes for symmetric around their
+centre. The noise is the one of this machine during these runs: it does not show what the layout of
+another program costs or saves, nor anything else that both runs of the base share. About one
+interval in twenty leaves 0 out by chance; the noise makes a false verdict rarer than that.
+"""
+
+
+def table(header, rows):
+    return [f"| {' | '.join(header)} |", "|" + "---|" * len(header),
+            *(f"| {' | '.join(str(cell) for cell in row)} |" for row in rows), ""]
+
+
+def performance(rows):
+    lines = ["## Performance", ""]
+    for metric, title in METRICS.items():
+        cells = []
+        for row in rows:
+            if row["metric"] != metric:
+                continue
+            centre, low, high = row["change"]
+            measured = low is not None
+            values = [f"{row[side] / 1024:.0f} MiB" if metric == "peak_kib" else
+                      f"{row[side]:.2f} s" for side in ("base", "head")]
+            cells.append([row["corpus"], row["options"], row["threads"], *values,
+                          f"{centre:+.1f} %" + (f" [{low:+.1f}; {high:+.1f}]" if measured else ""),
+                          f"±{max(map(abs, row['noise'][1:])):.1f} %" if measured else "-",
+                          f"{ICONS[row['verdict']]} {row['verdict']}"])
+        lines += [f"### {title}", "", *table(["corpus", "options", "threads", "base", "head",
+                                              "change, 95 % interval", "noise", "verdict"], cells)]
+    return lines + [LEGEND]
+
+
+def markdown(results):
+    """The report, from the results alone."""
+    names = [f"`{results[side]['name']}` ({results[side]['sha'][:7]})" for side in
+             ("base", "head")]
+    lines = [f"# Compilation time: {names[0]} → {names[1]}", ""]
+    if found := problems(results):
+        lines += ["> **These results are not whole: they announce no change.**", ">",
+                  *(f"> - {problem}" for problem in found), ""]
+    rows = summarize(results)
+    counts = ", ".join(f"{sum(row['verdict'] == name for row in rows)} {name}" for name in ICONS)
+    lines += [f"**Performance:** {counts}.", ""]
+    lines += performance(rows)
+    return "\n".join(lines)

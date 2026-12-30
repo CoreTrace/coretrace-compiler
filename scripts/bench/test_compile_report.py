@@ -23,7 +23,13 @@ def whole_results(seconds=lambda side, repetition: 1.0, repetitions=6):
                          for name in ("a", "b")]}
             for repetition in range(repetitions) for side in ("base", "base again", "head")]
     return copy.deepcopy({
-        "schema": 1, "repetitions": repetitions, "configurations": [["lua", "project", 1]],
+        "schema": 1, "command": "compile_time.py run --base v1 --head .", "started": "2026-12-30",
+        "base": {"name": "v1", "sha": "1" * 40, "digest": "d1", "modified": [], "diff": ""},
+        "head": {"name": ".", "sha": "2" * 40, "digest": "d2", "modified": [], "diff": ""},
+        "machine": {"system": "Linux", "processor": "EPYC", "cpus": 4, "python": "3.12.3"},
+        "outputs": [{"corpus": "lua", "options": "project", "file": f"/lua/{name}.c",
+                     "kind": "same", "first": None} for name in ("a", "b")],
+        "repetitions": repetitions, "configurations": [["lua", "project", 1]],
         "corpora": {"lua": {"origin": "https://example.com/lua.tar.gz", "digest": "sha256 0",
                             "units": [{"file": "/lua/a.c", "arguments": ["-O2"]},
                                       {"file": "/lua/b.c", "arguments": ["-O2"]}]}},
@@ -267,6 +273,31 @@ class Summary(unittest.TestCase):
         results = whole_results()
         results["runs"] = results["runs"][:2]
         self.assertEqual(compile_report.summarize(results), [])
+
+
+class Performance(unittest.TestCase):
+    def test_a_change_shows_its_medians_its_interval_the_noise_and_the_verdict(self):
+        report = compile_report.markdown(whole_results(
+            lambda side, repetition: 9.0 if side == "head" else 10.0))
+        self.assertIn("| lua | project | 1 | 10.00 s | 9.00 s | -10.0 % [-10.0; -10.0] | ±0.0 % | "
+                      "🟢 improved |", report)
+        self.assertIn("| lua | project | 1 | 100 MiB | 100 MiB | +0.0 % [+0.0; +0.0] | ±0.0 % | "
+                      "⚪ stable |", report)
+        self.assertIn("**Performance:** 1 improved, 0 regressed, 2 stable, 0 unclear.", report)
+
+    def test_too_few_repetitions_show_no_interval(self):
+        report = compile_report.markdown(whole_results(repetitions=1))
+        self.assertIn("| lua | project | 1 | 1.00 s | 1.00 s | +0.0 % | - | 🟡 unclear |", report)
+        self.assertIn("0 improved, 0 regressed, 0 stable, 3 unclear", report)
+
+    def test_results_that_are_not_whole_say_so_before_anything_else(self):
+        results = whole_results(lambda side, repetition: 9.0 if side == "head" else 10.0)
+        del results["runs"][-1]
+        lines = compile_report.markdown(results).splitlines()
+        self.assertEqual(lines[0], "# Compilation time: `v1` (1111111) → `.` (2222222)")
+        self.assertEqual(lines[2], "> **These results are not whole: they announce no change.**")
+        self.assertEqual(lines[4], "> - lua, project, 1 thread(s): 1 of 18 runs are missing")
+        self.assertIn("**Performance:** 0 improved, 0 regressed, 0 stable, 3 unclear.", lines)
 
 
 if __name__ == "__main__":
