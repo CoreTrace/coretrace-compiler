@@ -5,6 +5,9 @@
 import hashlib
 import io
 import json
+import os
+import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -152,6 +155,30 @@ def build(sources, directory, log, jobs, cmake=()):
                 end = "\n".join(log.read_text(errors="replace").splitlines()[-30:])
                 sys.exit(f"cannot build {sources}, see {log}:\n{end}")
     return directory / "compile_all", json.loads((directory / "toolchain.json").read_text())
+
+
+def clang_of(program, tools, directory):
+    """The Clang that a program holds, as it names it in a module that it gives."""
+    source = directory / "probe.c"
+    source.write_text("int probe;\n")
+    run = measure(program, [{"file": str(source), "arguments": []}], "project", 1,
+                  directory / "probe")
+    if not run.get("sources", [{}])[0].get("ok"):
+        sys.exit(f"{program} does not compile one line of C: {run}")
+    text = subprocess.run([str(tools / "llvm-dis"), str(directory / "probe/0.bc"), "-o", "-"],
+                          check=True, stdout=subprocess.PIPE, text=True).stdout
+    return re.search(r'!"([^"]*clang version [^"]*)"', text)[1]
+
+
+def machine():
+    processor = platform.processor()
+    if sys.platform == "darwin":
+        processor = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], check=True,
+                                   stdout=subprocess.PIPE, text=True).stdout.strip()
+    elif found := re.search(r"^model name\s*: (.*)", Path("/proc/cpuinfo").read_text(), re.M):
+        processor = found[1]
+    return {"system": platform.platform(), "processor": processor, "cpus": os.cpu_count(),
+            "python": platform.python_version()}
 
 
 # ---- Runs ---------------------------------------------------------------------------------------

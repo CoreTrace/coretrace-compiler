@@ -314,5 +314,33 @@ class Outputs(TemporaryDirectory):
         self.assertEqual([output["file"] for output in outputs], ["/lua/other.c"])
 
 
+class Toolchain(TemporaryDirectory):
+    def program(self, body):
+        program = self.root / "compile_all"
+        program.write_text(f"#!{sys.executable}\nimport pathlib, subprocess, sys\n{body}")
+        program.chmod(0o755)
+        return program
+
+    @unittest.skipUnless(os.environ.get("LLVM_TOOLS"), "LLVM_TOOLS names no directory")
+    def test_the_clang_of_a_program_is_the_one_its_modules_name(self):
+        tools = Path(os.environ["LLVM_TOOLS"])
+        program = self.program(f"""
+subprocess.run(["{tools}/opt", "-", "-o", sys.argv[3] + "/0.bc"], text=True, check=True,
+               input='!llvm.ident = !{{!0}}\\n!0 = !{{!"Our clang version 20.1.8 (abc)"}}')
+pathlib.Path(sys.argv[3], "0.txt").write_text("")
+pathlib.Path(sys.argv[3], "result.txt").write_text("1 1 1\\n1 1\\n")
+""")
+        self.assertEqual(compile_time.clang_of(program, tools, self.root),
+                         "Our clang version 20.1.8 (abc)")
+
+    def test_a_program_that_cannot_compile_ends_the_command_before_any_measure(self):
+        with self.assertRaisesRegex(SystemExit, "does not compile one line of C.*no resource"):
+            compile_time.clang_of(self.program('sys.exit("no resource directory")'), self.root,
+                                  self.root)
+
+    def test_the_machine_is_described(self):
+        self.assertTrue(all(compile_time.machine().values()), compile_time.machine())
+
+
 if __name__ == "__main__":
     unittest.main()
