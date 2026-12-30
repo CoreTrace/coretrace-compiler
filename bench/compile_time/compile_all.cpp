@@ -12,6 +12,7 @@
 
 #include "compilerlib/compiler.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -76,14 +77,21 @@ namespace
         return seconds;
     }
 
+    // Of the largest process: this one, or a program that a revision ran for a job. Two of these
+    // at once count as one.
     long peakKib()
     {
-        rusage usage{};
-        getrusage(RUSAGE_SELF, &usage);
+        long peak = 0;
+        for (const int who : {RUSAGE_SELF, RUSAGE_CHILDREN})
+        {
+            rusage usage{};
+            getrusage(who, &usage);
+            peak = std::max(peak, usage.ru_maxrss);
+        }
 #if defined(__APPLE__)
-        return usage.ru_maxrss / 1024; // In bytes there, in KiB on Linux.
+        return peak / 1024; // In bytes there, in KiB on Linux.
 #else
-        return usage.ru_maxrss;
+        return peak;
 #endif
     }
 
