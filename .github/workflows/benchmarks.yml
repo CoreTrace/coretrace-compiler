@@ -8,7 +8,8 @@
 # On demand with the suite `compile-time`: how two revisions of compilerlib compare outside
 # instrumentation, with scripts/bench/compile_time.py. The report goes to the job's summary, and
 # with every measure to its artifact, also when the results are not whole, which alone fails the
-# job.
+# job. A pull request that changes the benchmarks runs its tests, and the comparison with main in
+# its quick mode, which only shows that it works.
 name: Benchmarks
 
 on:
@@ -80,7 +81,7 @@ jobs:
 
   compile-time:
     name: Compilation time (ubuntu-24.04, LLVM 20)
-    if: inputs.suite == 'compile-time'
+    if: github.event_name == 'pull_request' || inputs.suite == 'compile-time'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
@@ -96,16 +97,21 @@ jobs:
         sudo apt-get install -y build-essential cmake ninja-build
         sudo bash scripts/ci/install-llvm-apt.sh 20 llvm-20 llvm-20-dev clang-20 libclang-20-dev
 
+    - name: Test the comparison
+      if: github.event_name == 'pull_request'
+      run: LLVM_TOOLS=/usr/lib/llvm-20/bin python3 -m unittest discover -v -s scripts/bench
+
     - name: Compare the revisions
       shell: bash
       env:
-        BASE: ${{ inputs.base }}
-        HEAD: ${{ inputs.head || github.ref_name }}
-        REPETITIONS: ${{ inputs.repetitions }}
+        BASE: ${{ github.event_name == 'pull_request' && 'main' || inputs.base }}
+        HEAD: ${{ github.event_name == 'pull_request' && '.' || inputs.head || github.ref_name }}
+        REPETITIONS: ${{ inputs.repetitions || 1 }}
+        QUICK: ${{ github.event_name == 'pull_request' && '--quick' || '' }}
         CMAKE_GENERATOR: Ninja
       run: |
         python3 scripts/bench/compile_time.py run --out "${RUNNER_TEMP}/compile-time" \
-          --base "${BASE}" --head "${HEAD}" --repetitions "${REPETITIONS}" \
+          --base "${BASE}" --head "${HEAD}" --repetitions "${REPETITIONS}" ${QUICK} \
           --cmake=-DCMAKE_C_COMPILER=clang-20 --cmake=-DCMAKE_CXX_COMPILER=clang++-20 \
           --cmake=-DLLVM_DIR=/usr/lib/llvm-20/lib/cmake/llvm \
           --cmake=-DClang_DIR=/usr/lib/llvm-20/lib/cmake/clang
