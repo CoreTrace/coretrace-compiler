@@ -41,10 +41,10 @@ With the suite `compile-time`, the same workflow compares two revisions of compi
 instrumentation: the time, the CPU time and the peak memory it takes to compile Lua, SQLite and
 half of Catch2, on one and two threads, with the options of these projects and with
 `--ct-optnone`; and whether both give the same bitcode and the same diagnostics. Locally, on
-Linux and macOS, from the sources to measure:
+Linux and macOS with Python 3.12 or later, from the sources to measure:
 
 ```zsh
-# The last release against the current directory, local changes included: about a minute.
+# The last release against the current directory, local changes included, in about a minute.
 # It checks that everything works, and cannot conclude.
 python3 scripts/bench/compile_time.py run --out /tmp/compile-time --quick
 
