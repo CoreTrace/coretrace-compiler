@@ -193,10 +193,12 @@ def compare_diagnostics(results):
     found = []
     for (corpus, options, file), texts in given.items():
         if "base" in texts and "head" in texts and texts["base"] != texts["head"]:
-            _, _, *lines = difflib.unified_diff(texts["base"].splitlines(),
-                                                texts["head"].splitlines(), n=0, lineterm="")
+            # The first two lines name the texts.
+            lines = list(difflib.unified_diff(texts["base"].splitlines(),
+                                              texts["head"].splitlines(), n=0, lineterm=""))[2:]
             found.append({"corpus": corpus, "options": options, "file": file,
-                          "lines": [line for line in lines if not line.startswith("@@")]})
+                          "lines": [line for line in lines if not line.startswith("@@")] or
+                                   ["the same lines, ended otherwise"]})
     return found
 
 

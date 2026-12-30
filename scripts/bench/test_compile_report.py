@@ -237,6 +237,14 @@ class Diagnostics(unittest.TestCase):
             {"corpus": "lua", "options": "project", "file": "/lua/b.c",
              "lines": ["--- b.c:3: old", "+b.c:2: warning: new"]}])
 
+    def test_another_end_of_line_is_a_difference_too(self):
+        results = whole_results()
+        for run in results["runs"]:
+            run["sources"][0]["diagnostics"] = "a.c:1: warning: x" + (
+                "" if run["side"] == "head" else "\n")
+        self.assertEqual([entry["lines"] for entry in compile_report.compare_diagnostics(results)],
+                         [["the same lines, ended otherwise"]])
+
     def test_a_revision_without_any_run_is_not_compared(self):
         results = whole_results()
         results["runs"] = [run for run in results["runs"] if run["side"] != "head"]
