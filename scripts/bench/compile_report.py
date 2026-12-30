@@ -228,7 +228,8 @@ LEGEND = [
     "1. 🟡 unclear: fewer than 6 repetitions, or results that are not whole;",
     f"2. 🟢 improved, 🔴 regressed: the whole interval lies beyond the noise, even within "
     f"±{MARGIN:.0f} %;",
-    f"3. ⚪ stable: the interval and the noise lie within ±{MARGIN:.0f} %;",
+    f"3. ⚪ stable: the interval and the noise lie within ±{MARGIN:.0f} %. A change smaller than "
+    "that is possible, and shows when the interval leaves 0 out;",
     "4. 🟡 unclear: the rest.", "",
     "The interval takes the repetitions for independent and their changes for symmetric around "
     "their centre. The noise is the one of this machine during these runs: it does not show what "
