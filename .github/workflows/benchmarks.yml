@@ -4,10 +4,30 @@
 # instrumentation grows with the accesses and allocations of a function: on demand, and when a
 # pull request changes the benchmarks. Informational: the tables go to the job's summary, and no
 # threshold is enforced.
+#
+# On demand with the suite `compile-time`: how two revisions of compilerlib compare outside
+# instrumentation, with scripts/bench/compile_time.py. The report goes to the job's summary, and
+# with every measure to its artifact, also when the results are not whole, which alone fails the
+# job.
 name: Benchmarks
 
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: 'instrumentation: what it costs; compile-time: two revisions of compilerlib, outside it'
+        type: choice
+        options: [instrumentation, compile-time]
+        default: instrumentation
+      base:
+        description: 'compile-time: a tag, a branch or a commit; when empty, the last release before the head'
+        default: ''
+      head:
+        description: 'compile-time: the revision to compare with it; when empty, the branch of this run'
+        default: ''
+      repetitions:
+        description: 'compile-time: a multiple of 3; fewer than 6 cannot conclude'
+        default: '9'
   pull_request:
     branches: [ main ]
     paths:
@@ -18,6 +38,7 @@ on:
 jobs:
   overhead:
     name: Overhead (ubuntu-24.04, LLVM 20)
+    if: inputs.suite != 'compile-time'
     runs-on: ubuntu-24.04
 
     steps:
@@ -56,3 +77,51 @@ jobs:
           echo '### Instrumentation time against the accesses and allocations of a function (Linux, LLVM 20)'
           cat instrument_time.md
         } >> "${GITHUB_STEP_SUMMARY}"
+
+  compile-time:
+    name: Compilation time (ubuntu-24.04, LLVM 20)
+    if: inputs.suite == 'compile-time'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        # Every branch and tag: the revisions to compare are taken from the history.
+        fetch-depth: 0
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential cmake ninja-build
+        sudo bash scripts/ci/install-llvm-apt.sh 20 llvm-20 llvm-20-dev clang-20 libclang-20-dev
+
+    - name: Compare the revisions
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        HEAD: ${{ inputs.head || github.ref_name }}
+        REPETITIONS: ${{ inputs.repetitions }}
+        CMAKE_GENERATOR: Ninja
+      run: |
+        python3 scripts/bench/compile_time.py run --out "${RUNNER_TEMP}/compile-time" \
+          --base "${BASE}" --head "${HEAD}" --repetitions "${REPETITIONS}" \
+          --cmake=-DCMAKE_C_COMPILER=clang-20 --cmake=-DCMAKE_CXX_COMPILER=clang++-20 \
+          --cmake=-DLLVM_DIR=/usr/lib/llvm-20/lib/cmake/llvm \
+          --cmake=-DClang_DIR=/usr/lib/llvm-20/lib/cmake/clang
+
+    # From the runs that were saved, whatever stopped the step before.
+    - name: Report
+      if: always()
+      shell: bash
+      run: |
+        python3 scripts/bench/compile_time.py report --out "${RUNNER_TEMP}/compile-time" || true
+        cat "${RUNNER_TEMP}/compile-time/report.md" >> "${GITHUB_STEP_SUMMARY}"
+
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: compile-time
+        path: |
+          ${{ runner.temp }}/compile-time
+          !${{ runner.temp }}/compile-time/work
