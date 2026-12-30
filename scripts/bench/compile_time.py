@@ -26,6 +26,15 @@ OPTIONS = {"project": [],
            "optnone": ["-O0", "-g", "-fno-discard-value-names", "--ct-optnone"]}
 
 
+def logged(log, failure, *commands):
+    """Runs the commands one after the other; the first that fails ends the whole with its log."""
+    with open(log, "w") as output:
+        for command in commands:
+            if subprocess.run(command, stdout=output, stderr=subprocess.STDOUT).returncode != 0:
+                end = "\n".join(log.read_text(errors="replace").splitlines()[-30:])
+                sys.exit(f"{failure}, see {log}:\n{end}")
+
+
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -81,18 +90,18 @@ def half_of(database):
 def fetch_catch2(work, cmake=()):
     url = "https://github.com/catchorg/Catch2.git"
     commit = "2b60af89e23d28eefc081bc930831ee9d45ea58b"  # 3.8.1
-    sources, build = work / "catch2", work / "catch2-build"
+    sources, build_directory = work / "catch2", work / "catch2-build"
     subprocess.run(["git", "init", "-q", str(sources)], check=True)
     subprocess.run(["git", "-C", str(sources), "fetch", "-q", "--depth", "1", url, commit],
                    check=True)
     subprocess.run(["git", "-C", str(sources), "checkout", "-q", "FETCH_HEAD"], check=True)
     # Its sources need a header that CMake writes; none of them is compiled here.
-    subprocess.run(["cmake", "-S", str(sources), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
-                    "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "--no-warn-unused-cli", *cmake],
-                   check=True, stdout=subprocess.DEVNULL)
+    logged(work / "catch2.log", "cannot configure Catch2",
+           ["cmake", "-S", str(sources), "-B", str(build_directory),
+            "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", *cmake])
     # Its sources look alike: half of them leaves the time for more repetitions.
     return {"origin": url, "digest": "commit " + commit,
-            "units": half_of(build / "compile_commands.json")}
+            "units": half_of(build_directory / "compile_commands.json")}
 
 
 # ---- Revisions ----------------------------------------------------------------------------------
@@ -145,15 +154,11 @@ def sources_of(name, directory, repository=REPOSITORY):
 
 def build(sources, directory, log, jobs, cmake=()):
     """Builds the measuring program against the sources of a revision, and says with what."""
-    commands = [["cmake", "-S", str(REPOSITORY / "bench/compile_time"), "-B", str(directory),
-                 "-DCMAKE_BUILD_TYPE=Release", f"-DCORETRACE_COMPILER_DIR={sources}", *cmake],
-                ["cmake", "--build", str(directory), "--target", "compile_all", "--parallel",
-                 str(jobs)]]
-    with open(log, "w") as output:
-        for command in commands:
-            if subprocess.run(command, stdout=output, stderr=subprocess.STDOUT).returncode != 0:
-                end = "\n".join(log.read_text(errors="replace").splitlines()[-30:])
-                sys.exit(f"cannot build {sources}, see {log}:\n{end}")
+    logged(log, f"cannot build {sources}",
+           ["cmake", "-S", str(REPOSITORY / "bench/compile_time"), "-B", str(directory),
+            "-DCMAKE_BUILD_TYPE=Release", f"-DCORETRACE_COMPILER_DIR={sources}", *cmake],
+           ["cmake", "--build", str(directory), "--target", "compile_all", "--parallel",
+            str(jobs)])
     return directory / "compile_all", json.loads((directory / "toolchain.json").read_text())
 
 
