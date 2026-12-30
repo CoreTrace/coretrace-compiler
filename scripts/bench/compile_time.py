@@ -156,9 +156,11 @@ def local_changes(directory):
 
 
 def last_release(name, repository=REPOSITORY):
+    """The last release before a revision, or the one that local changes start from."""
     place, sha = located(name, repository)
+    start = sha if place != repository and local_changes(place) else sha + "^"
     try:
-        return git(place, "describe", "--tags", "--abbrev=0", "--match", "v*", sha,
+        return git(place, "describe", "--tags", "--abbrev=0", "--match", "v*", start,
                    stderr=subprocess.DEVNULL).decode().strip()
     except subprocess.CalledProcessError:
         sys.exit(f"no release before {name}: give --base")

@@ -144,6 +144,13 @@ class Revisions(TemporaryDirectory):
         for name in ("main", "HEAD", str(self.repository)):
             self.assertEqual(compile_time.last_release(name, self.repository), "v1")
 
+    def test_a_release_has_the_one_before_it_unless_it_was_changed(self):
+        self.git("tag", "v2")
+        for name in ("v2", "main", str(self.repository)):
+            self.assertEqual(compile_time.last_release(name, self.repository), "v1")
+        (self.repository / "a.cpp").write_text("local")
+        self.assertEqual(compile_time.last_release(str(self.repository), self.repository), "v2")
+
     def test_a_revision_before_any_release_needs_a_base(self):
         self.git("tag", "-d", "v1")
         with self.assertRaisesRegex(SystemExit, "no release before main: give --base"):
