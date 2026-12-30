@@ -149,6 +149,18 @@ def located(name, repository=REPOSITORY):
     sys.exit(f"{name} is neither a revision of {repository} nor a directory of its sources")
 
 
+def check(name, out, repository=REPOSITORY):
+    """Ends the command, before it writes anything, on a name that it cannot measure."""
+    place, _ = located(name, repository)
+    if place == repository:
+        return
+    root = Path(git(place, "rev-parse", "--show-toplevel").decode().strip())
+    # Its new files are measured too.
+    if out.is_relative_to(root) and subprocess.run(
+            ["git", "-C", str(root), "check-ignore", "-q", str(out)]).returncode != 0:
+        sys.exit(f"{out} lies among the sources to measure, and git does not ignore it")
+
+
 def local_changes(directory):
     # Each new file by its name, whatever the user's settings.
     return git(directory, "status", "--porcelain",
@@ -186,9 +198,6 @@ def sources_of(name, directory, repository=REPOSITORY):
             archive.extractall(directory, filter="data")
     else:
         root = Path(git(name, "rev-parse", "--show-toplevel").decode().strip())
-        if directory.is_relative_to(root) and subprocess.run(
-                ["git", "-C", str(root), "check-ignore", "-q", str(directory)]).returncode != 0:
-            sys.exit(f"{directory} lies among the sources to measure, and git does not ignore it")
         modified = local_changes(root)
         for path in git(root, "ls-files", "-z", "--cached", "--others",
                         "--exclude-standard").decode().split("\0"):
@@ -339,9 +348,11 @@ def write_report(out, results):
 
 def run_command(options, out, command):
     if out.exists() and any(out.iterdir()):
-        sys.exit(f"{out} is not empty: older results could pass for those of this command")
-    work = out / "work"
+        sys.exit(f"{out} is not empty: what it holds could pass for the results of this command")
     names = {"base": options.base or last_release(options.head), "head": options.head}
+    for name in names.values():
+        check(name, out)
+    work = out / "work"
     revisions = {side: sources_of(name, work / side / "sources") for side, name in names.items()}
     programs, toolchain = {}, {}
     for side in ("base", "head"):

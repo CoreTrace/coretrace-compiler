@@ -200,13 +200,12 @@ class Revisions(TemporaryDirectory):
             self.sources(str(other))
 
     def test_results_among_the_sources_are_refused_unless_git_ignores_them(self):
-        with self.assertRaisesRegex(SystemExit, "out/sources lies among the sources to measure"):
-            compile_time.sources_of(str(self.repository), self.repository / "out/sources",
-                                    self.repository)
-        ignored = self.repository / "build/out/sources"
-        revision = compile_time.sources_of(str(self.repository), ignored, self.repository)
-        self.assertEqual(revision["modified"], [])
-        self.assertEqual(sorted(path.name for path in ignored.iterdir()), [".gitignore", "a.cpp"])
+        name = str(self.repository)
+        with self.assertRaisesRegex(SystemExit, "out lies among the sources to measure"):
+            compile_time.check(name, self.repository / "out", self.repository)
+        for out in (self.repository / "build/out", self.root / "out"):
+            compile_time.check(name, out, self.repository)
+        compile_time.check("v1", self.repository / "out", self.repository)
 
     def test_the_repository_is_left_as_it_is(self):
         before = self.git("status", "--porcelain"), self.git("worktree", "list")
@@ -390,7 +389,9 @@ class Command(TemporaryDirectory):
         corpus = {"origin": "https://example.com", "digest": "sha256 0", "units": units("a.c")}
         for name, value in {"sources_of": revision, "build": (program, toolchain),
                             "clang_of": "clang version 20.1.8", "fetch_lua": corpus,
-                            "fetch_sqlite": corpus, "fetch_catch2": corpus}.items():
+                            "fetch_sqlite": corpus, "fetch_catch2": corpus,
+                            "configurations": [["lua", "project", 1],
+                                               ["catch2", "optnone", 1]]}.items():
             patch = mock.patch.object(compile_time, name, return_value=value)
             setattr(self, name, patch.start())
             self.addCleanup(patch.stop)
@@ -401,16 +402,14 @@ class Command(TemporaryDirectory):
         return code, printed.getvalue()
 
     def run_command(self, *more):
-        return self.command("run", "--base", "v1", "--head", "v1", *more)
+        return self.command("run", "--base", "HEAD", "--head", "HEAD", *more)
 
     def read(self):
         return (json.loads((self.out / "results.json").read_text()),
                 (self.out / "report.md").read_text())
 
     def test_whole_results_succeed(self):
-        with mock.patch.object(compile_time, "configurations",
-                               return_value=[["lua", "project", 1], ["sqlite", "optnone", 1]]):
-            code, printed = self.run_command("--repetitions", "6")
+        code, printed = self.run_command("--repetitions", "6")
         results, report = self.read()
         self.assertEqual((code, results["schema"], results["problems"]), (0, 1, []))
         self.assertEqual(len(results["runs"]), 6 * 3 * 2)
@@ -435,17 +434,23 @@ class Command(TemporaryDirectory):
             return {**self.sources_of.return_value, "modified": ["?? new.cpp"] if name == "." else []}
 
         self.sources_of.side_effect = sources_of
-        self.command("run", "--base", "v1", "--head", ".", "--quick")
+        self.command("run", "--base", "HEAD", "--head", ".", "--quick")
         with tarfile.open(self.out / "head-sources.tar.gz") as archive:
             self.assertEqual(archive.extractfile("./new.cpp").read(), b".")
         self.assertFalse((self.out / "base-sources.tar.gz").exists())
 
     def test_the_base_is_the_last_release_unless_one_is_given(self):
-        with mock.patch.object(compile_time, "last_release", return_value="v0") as last_release:
-            self.command("run", "--head", "feature", "--base", "", "--quick")
-        last_release.assert_called_once_with("feature")
+        with mock.patch.object(compile_time, "last_release", return_value="HEAD^") as last_release:
+            self.command("run", "--head", "HEAD", "--base", "", "--quick")
+        last_release.assert_called_once_with("HEAD")
         self.assertEqual([call.args[0] for call in self.sources_of.call_args_list],
-                         ["v0", "feature"])
+                         ["HEAD^", "HEAD"])
+
+    def test_a_name_that_is_refused_leaves_nothing_behind(self):
+        with self.assertRaisesRegex(SystemExit, "v9 is neither a revision"):
+            self.command("run", "--base", "HEAD", "--head", "v9", "--quick")
+        self.sources_of.assert_not_called()
+        self.assertFalse(self.out.exists())
 
     def test_a_directory_that_holds_other_results_is_refused(self):
         self.out.mkdir()
