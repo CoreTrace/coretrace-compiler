@@ -4,6 +4,9 @@
 
 import statistics
 
+# In percent. It helps to read the report and refuses nothing.
+MARGIN = 2.0
+
 
 # ---- Statistics ---------------------------------------------------------------------------------
 
@@ -32,3 +35,22 @@ def interval(differences):
     if rank == 0:
         return statistics.median(means), None, None
     return statistics.median(means), means[rank - 1], means[-rank]
+
+
+def verdict(change, noise):
+    """What a change means, for a measure where less is better. In this order:
+      improved, regressed  the whole interval of the change lies beyond the noise, the largest
+                           bound of what separates two runs of the base, whichever its sign
+      stable               both intervals lie within the margin
+      unclear              the rest, too few repetitions included
+    A change beyond the noise comes first: a small one counts even within the margin."""
+    _, low, high = change
+    _, *bounds = noise
+    if low is None or None in bounds:
+        return "unclear"
+    widest = max(abs(bound) for bound in bounds)
+    if high < -widest:
+        return "improved"
+    if low > widest:
+        return "regressed"
+    return "stable" if max(widest, -low, high) <= MARGIN else "unclear"
