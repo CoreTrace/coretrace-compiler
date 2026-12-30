@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
  * OpenCL by Mesa: its rusticl has Clang's library read the kernel, and LLVM compile it for the
- * processor. Prints the device and the results. */
+ * processor. Prints the device and the results. No sin in the kernel: Mesa 25.2.8 crashes on it,
+ * with Ubuntu's own LLVM as well. */
 #define CL_TARGET_OPENCL_VERSION 120
 #include <CL/cl.h>
 #include <stdio.h>
 
 static const char* source =
     "typedef struct { float4 v; int n; } Cell;\n"
-    "float series(float x, int n) { float s = 0; for (int i = 1; i <= n; i++) s += sin(x * i) / i;"
+    "float series(float x, int n) { float s = 0; for (int i = 1; i <= n; i++) s += sqrt(x * i) / i;"
     " return s; }\n"
     "kernel void work(global const float* in, global float* out, local float* some) {\n"
     "  size_t i = get_global_id(0), l = get_local_id(0);\n"
