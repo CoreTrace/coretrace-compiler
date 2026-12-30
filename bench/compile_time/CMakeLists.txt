@@ -15,8 +15,22 @@ set(CORETRACE_COMPILER_DIR "${CMAKE_CURRENT_LIST_DIR}/../.." CACHE PATH
 set(CORETRACE_COMPILER_BUILD_RUNTIME OFF CACHE BOOL "" FORCE)
 set(CORETRACE_BUILD_UNIT_TESTS OFF CACHE BOOL "" FORCE)
 
+# Found here first, for the revision to use too: its own search keeps what the cache holds.
+find_package(LLVM REQUIRED CONFIG)
+find_package(Clang REQUIRED CONFIG)
 find_package(Threads REQUIRED)
 add_subdirectory("${CORETRACE_COMPILER_DIR}" coretrace-compiler EXCLUDE_FROM_ALL)
 
 add_executable(compile_all compile_all.cpp)
 target_link_libraries(compile_all PRIVATE cc::compilerlib_static Threads::Threads)
+
+# What the results say of the build.
+file(WRITE "${CMAKE_BINARY_DIR}/toolchain.json" "{
+  \"llvm\": \"${LLVM_PACKAGE_VERSION}\",
+  \"llvm_dir\": \"${LLVM_DIR}\",
+  \"clang_dir\": \"${Clang_DIR}\",
+  \"tools\": \"${LLVM_TOOLS_BINARY_DIR}\",
+  \"compiler\": \"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\",
+  \"cmake\": \"${CMAKE_VERSION}\"
+}
+")

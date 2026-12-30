@@ -177,5 +177,15 @@ class Revisions(TemporaryDirectory):
         self.assertEqual((self.git("status", "--porcelain"), self.git("worktree", "list")), before)
 
 
+class Build(TemporaryDirectory):
+    def test_a_revision_that_does_not_build_is_named_with_the_end_of_its_log(self):
+        sources, log = self.root / "sources", self.root / "head.log"
+        sources.mkdir()
+        (sources / "CMakeLists.txt").write_text('message(FATAL_ERROR "no such revision")\n')
+        with self.assertRaisesRegex(SystemExit, "(?s)cannot build .*sources.*Configuring incomplete"):
+            compile_time.build(sources, self.root / "build", log, 1)
+        self.assertIn("Configuring incomplete", log.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

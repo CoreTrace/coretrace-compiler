@@ -131,3 +131,17 @@ def sources_of(name, directory, repository=REPOSITORY):
                 shutil.copy2(root / path, directory / path)
     return {"name": name, "sha": own or local, "digest": digest_of(directory),
             "modified": modified, "diff": diff}
+
+
+def build(sources, directory, log, jobs, cmake=()):
+    """Builds the measuring program against the sources of a revision, and says with what."""
+    commands = [["cmake", "-S", str(REPOSITORY / "bench/compile_time"), "-B", str(directory),
+                 "-DCMAKE_BUILD_TYPE=Release", f"-DCORETRACE_COMPILER_DIR={sources}", *cmake],
+                ["cmake", "--build", str(directory), "--target", "compile_all", "--parallel",
+                 str(jobs)]]
+    with open(log, "w") as output:
+        for command in commands:
+            if subprocess.run(command, stdout=output, stderr=subprocess.STDOUT).returncode != 0:
+                end = "\n".join(log.read_text(errors="replace").splitlines()[-30:])
+                sys.exit(f"cannot build {sources}, see {log}:\n{end}")
+    return directory / "compile_all", json.loads((directory / "toolchain.json").read_text())
