@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests of compile_time.py: python3 scripts/bench/test_compile_time.py"""
 
+import collections
+import contextlib
 import hashlib
 import io
 import json
@@ -236,6 +238,43 @@ class Measure(TemporaryDirectory):
     def test_a_crash_gives_no_measure_even_after_a_run_that_did(self):
         self.measure("a.c")
         self.assertEqual(self.measure("a.c", "crash.c"), {"exit": 1, "error": "a crash"})
+
+
+class Turns(TemporaryDirectory):
+    def results(self, repetitions):
+        return {"repetitions": repetitions, "runs": [], "configurations": [["lua", "project", 1]],
+                "corpora": {"lua": {"units": units("a.c")}}}
+
+    def measure_all(self, results, save=lambda: None):
+        with mock.patch.object(compile_time, "measure",
+                               side_effect=lambda program, *_: {"exit": 0, "seconds": 1.0,
+                                                                "program": program}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            compile_time.measure_all(results, {"base": "old", "head": "new"}, self.root, save)
+
+    def test_each_side_runs_as_often_at_each_place(self):
+        results = self.results(6)
+        self.measure_all(results)
+        places = collections.Counter((run["side"], index % 3)
+                                     for index, run in enumerate(results["runs"]))
+        self.assertEqual(places, {(side, place): 2 for side in compile_time.SIDES
+                                  for place in range(3)})
+        self.assertEqual({(run["side"], run["program"]) for run in results["runs"]},
+                         {("base", "old"), ("base again", "old"), ("head", "new")})
+
+    def test_what_is_measured_is_saved_after_each_run(self):
+        results, saved = self.results(1), []
+        self.measure_all(results, lambda: saved.append(len(results["runs"])))
+        self.assertEqual(saved, [1, 2, 3])
+
+    def test_sqlite_is_never_measured_at_two_threads(self):
+        self.assertEqual({threads for corpus, _, threads in compile_time.configurations(False)
+                          if corpus == "sqlite"}, {1})
+        self.assertEqual(len(compile_time.configurations(False)), 10)
+
+    def test_the_quick_mode_leaves_sqlite_out(self):
+        self.assertEqual({corpus for corpus, _, _ in compile_time.configurations(True)},
+                         {"lua", "catch2"})
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 # itself with --ct-optnone. Each set follows the options of the project.
 OPTIONS = {"project": [],
            "optnone": ["-O0", "-g", "-fno-discard-value-names", "--ct-optnone"]}
+# What each repetition runs. The base against itself gives the noise of the machine.
+SIDES = ("base", "base again", "head")
 
 
 def sha256(path):
@@ -176,3 +178,32 @@ def measure(program, units, options, threads, directory):
                         "diagnostics": diagnostics})
     return {"exit": 0, "seconds": float(whole[0]), "cpu": float(whole[1]),
             "peak_kib": int(whole[2]), "sources": sources}
+
+
+def configurations(quick):
+    """The corpus, the options and the threads of each measure."""
+    return [[corpus, options, threads] for corpus in ("lua", "sqlite", "catch2")
+            for options in OPTIONS for threads in (1, 2)
+            # SQLite is one source: it cannot use two threads.
+            if corpus != "sqlite" or (threads == 1 and not quick)]
+
+
+def turns(repetition):
+    """The sides in turns: over three repetitions, each runs once at each place."""
+    first = repetition % len(SIDES)
+    return SIDES[first:] + SIDES[:first]
+
+
+def measure_all(results, programs, work, save):
+    """Adds every run to the results, saved after each one: what is measured is never lost."""
+    count = results["repetitions"]
+    for repetition in range(count):
+        for corpus, options, threads in results["configurations"]:
+            for side in turns(repetition):
+                run = measure(programs["head" if side == "head" else "base"],
+                              results["corpora"][corpus]["units"], options, threads, work / "run")
+                results["runs"].append({"corpus": corpus, "options": options, "threads": threads,
+                                        "repetition": repetition, "side": side, **run})
+                save()
+                print(f"{repetition + 1}/{count} {corpus}, {options}, {threads} thread(s), {side}:",
+                      f"{run['seconds']:.2f} s" if "seconds" in run else run["error"], flush=True)
