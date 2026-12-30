@@ -69,6 +69,12 @@ def label(corpus, options, threads):
     return f"{corpus}, {options}, {threads} thread(s)"
 
 
+def pairs(results):
+    """Each corpus with each set of options, whatever the threads."""
+    return list(dict.fromkeys((corpus, options) for corpus, options, _ in
+                              results["configurations"]))
+
+
 def first_line(text):
     return (text.splitlines() or [""])[0]
 
@@ -78,6 +84,8 @@ def problems(results):
     diagnostics, is none of these."""
     # In order and once each: a source that fails does so in every repetition.
     found, given = {}, {}
+    if results.get("stopped"):
+        found[f"the runs stopped: {results['stopped']}"] = True
     for configuration in results["configurations"]:
         corpus, options, threads = configuration
         units = results["corpora"][corpus]["units"]
@@ -106,6 +114,13 @@ def problems(results):
                 for kind in ("bitcode", "diagnostics"):
                     given.setdefault((corpus, options, revision, file, kind),
                                      set()).add(source[kind])
+    for corpus, options in pairs(results):
+        count = len(results["corpora"][corpus]["units"])
+        compared = sum([entry["corpus"], entry["options"]] == [corpus, options]
+                       for entry in results["outputs"])
+        if compared < count and any(run["corpus"] == corpus for run in results["runs"]):
+            found[f"{corpus}, {options}: {count - compared} of {count} sources were not "
+                  "compared"] = True
     for (corpus, options, revision, file, kind), values in given.items():
         if len(values) > 1:
             found[f"{corpus}, {options}: the {revision} gives {len(values)} different "
@@ -258,13 +273,15 @@ def output(results):
     """What the revisions give, whatever the time they take."""
     diagnostics = compare_diagnostics(results)
     changed = {(entry["corpus"], entry["options"], entry["file"]) for entry in diagnostics}
-    counts, listed = {(corpus, options): [0] * 5 for corpus, options, _ in
-                      results["configurations"]}, []
+    counts, listed = {}, []
+    for corpus, options in pairs(results):
+        every = len(results["corpora"][corpus]["units"])
+        counts[corpus, options] = [every, 0, 0, 0, every, 0]  # The columns of the table.
     for entry in results["outputs"]:
         key, kind = (entry["corpus"], entry["options"]), entry["kind"]
         agreed = (*key, entry["file"]) not in changed
-        found = [True, kind == "same", kind == "debug", kind == "other", agreed]
-        counts[key] = [count + more for count, more in zip(counts[key], found)]
+        more = [0, kind == "same", kind == "debug", kind == "other", -1, agreed]
+        counts[key] = [count + one for count, one in zip(counts[key], more)]
         if kind != "same":
             what = ("other debug information only" if kind == "debug" else
                     "another difference of the module, to examine")
@@ -272,12 +289,12 @@ def output(results):
                                  if entry["first"] else ["the same text, encoded otherwise"])
     for entry in diagnostics:
         listed += difference(entry, "other diagnostics", entry["lines"])
-    compared, same, _, _, agreed = map(sum, zip(*counts.values()))
-    summary = (f"**Output:** {same} of {compared} compilations give the same bitcode, and "
-               f"{agreed} the same diagnostics.")
+    every, same, _, _, left, agreed = map(sum, zip(*counts.values()))
+    summary = (f"**Output:** {same} of {every} compilations give the same bitcode, and {agreed} "
+               f"the same diagnostics{f'; {left} not compared' if left else ''}.")
     lines = ["## Output", ""]
-    lines += table(["corpus", "options", "compared", "same bitcode", "other debug information",
-                    "other, to examine", "same diagnostics"],
+    lines += table(["corpus", "options", "sources", "same bitcode", "other debug information",
+                    "other, to examine", "not compared", "same diagnostics"],
                    [[*key, *count] for key, count in counts.items()])
     if listed:
         lines += ["A module whose text differs does not show that the program behaves otherwise. "
@@ -305,8 +322,7 @@ def conditions(results):
                    [[name, len(corpus["units"]), corpus["origin"], corpus["digest"]]
                     for name, corpus in results["corpora"].items()])
     options = []
-    for corpus, name in dict.fromkeys((corpus, name) for corpus, name, _ in
-                                      results["configurations"]):
+    for corpus, name in pairs(results):
         each = {" ".join([*unit["arguments"], *results["options"][name], "-emit-llvm", "-c"])
                 for unit in results["corpora"][corpus]["units"]}
         options.append([corpus, name, "<br>".join(f"`{one}`" for one in sorted(each))])

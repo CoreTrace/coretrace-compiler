@@ -155,6 +155,16 @@ class Problems(unittest.TestCase):
         self.check("lua, project: a.c compiles with the base and gives no bitcode",
                    "lua, project: a.c compiles with the head and gives no bitcode")
 
+    def test_modules_that_were_not_compared(self):
+        del self.results["outputs"][0]
+        self.check("lua, project: 1 of 2 sources were not compared")
+
+    def test_what_stopped_the_runs_comes_first(self):
+        self.results["stopped"] = "No space left on device"
+        del self.results["runs"][10:]
+        self.check("the runs stopped: No space left on device",
+                   "lua, project, 1 thread(s): 8 of 18 runs are missing")
+
     def test_a_source_missing_from_a_run(self):
         del self.results["runs"][0]["sources"][1]
         self.check("lua, project, 1 thread(s), repetition 1, base: 1 of 2 sources")
@@ -316,7 +326,7 @@ class Output(unittest.TestCase):
         report = compile_report.markdown(whole_results())
         self.assertIn("**Output:** 2 of 2 compilations give the same bitcode, and 2 the same "
                       "diagnostics.", report)
-        self.assertIn("| lua | project | 2 | 2 | 0 | 0 | 2 |", report)
+        self.assertIn("| lua | project | 2 | 2 | 0 | 0 | 0 | 2 |", report)
         self.assertNotIn("```diff", report)
 
     def test_each_difference_is_named_and_shown_apart_from_the_performance(self):
@@ -330,7 +340,7 @@ class Output(unittest.TestCase):
         self.assertIn("**Performance:** 0 improved, 0 regressed, 3 stable, 0 unclear.", report)
         self.assertIn("**Output:** 0 of 2 compilations give the same bitcode, and 1 the same "
                       "diagnostics.", report)
-        self.assertIn("| lua | project | 2 | 0 | 1 | 1 | 1 |", report)
+        self.assertIn("| lua | project | 2 | 0 | 1 | 1 | 0 | 1 |", report)
         self.assertIn("`a.c`, lua, project: other debug information only\n\n"
                       "```diff\n-!1 = 2\n+!1 = 3\n```", report)
         self.assertIn("`b.c`, lua, project: another difference of the module, to examine\n\n"
@@ -338,16 +348,16 @@ class Output(unittest.TestCase):
         self.assertIn("`b.c`, lua, project: other diagnostics\n\n"
                       "```diff\n+b.c:1: warning: x\n```", report)
 
-    def test_a_source_that_was_not_compared_does_not_count(self):
+    def test_a_source_that_was_not_compared_is_not_called_the_same(self):
         results = whole_results()
         del results["outputs"][1]
         for run in results["runs"]:
             if run["side"] == "head":
                 run["sources"][1].update(ok=False, bitcode=None, diagnostics="b.c:1: error: x")
         report = compile_report.markdown(results)
-        self.assertIn("**Output:** 1 of 1 compilations give the same bitcode, and 1 the same "
-                      "diagnostics.", report)
-        self.assertIn("| lua | project | 1 | 1 | 0 | 0 | 1 |", report)
+        self.assertIn("**Output:** 1 of 2 compilations give the same bitcode, and 1 the same "
+                      "diagnostics; 1 not compared.", report)
+        self.assertIn("| lua | project | 2 | 1 | 0 | 0 | 1 | 1 |", report)
         self.assertIn("`b.c`, lua, project: other diagnostics", report)
 
     def test_a_module_encoded_otherwise_has_no_line_to_show(self):
