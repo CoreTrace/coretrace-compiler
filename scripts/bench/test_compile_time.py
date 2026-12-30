@@ -7,6 +7,7 @@ import io
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -44,6 +45,12 @@ def lua_archive(url, digest, path):
             archive.addfile(tarfile.TarInfo("lua-5.4.6/" + name), io.BytesIO())
 
 
+def sqlite_archive(url, digest, path):
+    with zipfile.ZipFile(path, "w") as archive:
+        for name in ("shell.c", "sqlite3.c", "sqlite3.h"):
+            archive.writestr("sqlite-amalgamation-3470200/" + name, "")
+
+
 class Corpora(TemporaryDirectory):
     def names(self, corpus):
         return [Path(unit["file"]).name for unit in corpus["units"]]
@@ -56,6 +63,15 @@ class Corpora(TemporaryDirectory):
             self.assertTrue(Path(unit["file"]).is_file())
             self.assertEqual(unit["arguments"], ["-std=gnu99", "-O2", "-Wall", "-Wextra",
                                                  "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX"])
+        url, digest, _ = download.call_args.args
+        self.assertEqual((corpus["origin"], corpus["digest"]), (url, "sha256 " + digest))
+
+    @mock.patch.object(compile_time, "download", side_effect=sqlite_archive)
+    def test_sqlite_is_its_one_large_source(self, download):
+        corpus = compile_time.fetch_sqlite(self.root)
+        self.assertEqual(self.names(corpus), ["sqlite3.c"])
+        self.assertTrue(Path(corpus["units"][0]["file"]).is_file())
+        self.assertEqual(corpus["units"][0]["arguments"], ["-O2"])
         url, digest, _ = download.call_args.args
         self.assertEqual((corpus["origin"], corpus["digest"]), (url, "sha256 " + digest))
 

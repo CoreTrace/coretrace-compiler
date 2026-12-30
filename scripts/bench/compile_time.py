@@ -6,6 +6,7 @@ import hashlib
 import subprocess
 import sys
 import tarfile
+import zipfile
 
 
 # ---- Corpora ------------------------------------------------------------------------------------
@@ -33,3 +34,13 @@ def fetch_lua(work):
     return corpus(url, "sha256 " + digest, sorted((work / "lua-5.4.6/src").glob("*.c")),
                   ["-std=gnu99", "-O2", "-Wall", "-Wextra", "-DLUA_COMPAT_5_3",
                    "-DLUA_USE_LINUX"])
+
+
+def fetch_sqlite(work):
+    url = "https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip"
+    digest = "aa73d8748095808471deaa8e6f34aa700e37f2f787f4425744f53fdd15a89c40"
+    download(url, digest, work / "sqlite.zip")
+    with zipfile.ZipFile(work / "sqlite.zip") as archive:
+        archive.extractall(work)
+    return corpus(url, "sha256 " + digest, [work / "sqlite-amalgamation-3470200/sqlite3.c"],
+                  ["-O2"])
