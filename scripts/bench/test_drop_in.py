@@ -117,6 +117,18 @@ class DropIn(unittest.TestCase):
         # place of its headers, which are the same.
         self.assertEqual(found["code"], {"compared": len(drop_in.WAYS), "different": []})
 
+    def test_a_tool_that_names_itself_beside_the_vendor_gives_the_same_answer(self):
+        script = ("#!/bin/sh\n[ -n \"$LD_LIBRARY_PATH\" ] && v=CoreTrace || v=Ubuntu\n"
+                  "echo \"$v clangd version 20.1.8 ($v)\"\necho \"Features: %s\"\n")
+        self.program("apt/bin/clangd", script % "linux")
+        ran, found = self.check()
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        self.assertEqual(found["programs"]["other"], [])
+        self.program("apt/bin/clangd", script % "$v")
+        ran, found = self.check()
+        self.assertEqual(ran.returncode, 1, ran.stdout)
+        self.assertEqual(found["programs"]["other"], ["clangd"])
+
     def test_a_program_of_the_users_is_only_looked_up(self):
         self.program("user/bin/tool", "#!/bin/sh\necho $$ $LD_LIBRARY_PATH\n")
         self.write("user/bin/NEEDS", "strong")

@@ -76,7 +76,9 @@ def output_of(command, **more):
 
 
 def without_version(text):
-    return re.sub(r"\b(Ubuntu|CoreTrace) (?=LLVM version)", "", VERSION.sub("clang 20.1.8", text))
+    # The name of the vendor comes before that of the tool: "Ubuntu clangd version".
+    return VERSION.sub("clang 20.1.8", re.sub(
+        r"\b(Ubuntu|CoreTrace) (?=(LLVM|clang[\w-]*) version)", "", text))
 
 
 def without_names(text, prefix):
