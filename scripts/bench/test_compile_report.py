@@ -214,5 +214,25 @@ class Modules(unittest.TestCase):
             "kind": "other", "first": ["!1 = !{i64 10}", "!1 = !{i64 11}"]})
 
 
+class Diagnostics(unittest.TestCase):
+    def test_the_same_ones_are_not_listed(self):
+        self.assertEqual(compile_report.compare_diagnostics(whole_results()), [])
+
+    def test_each_source_whose_diagnostics_change_is_named_with_the_lines_that_do(self):
+        results = whole_results()
+        for run in results["runs"]:
+            both = "b.c:1: warning: kept\n"
+            run["sources"][1]["diagnostics"] = both + (
+                "b.c:2: warning: new\n" if run["side"] == "head" else "-- b.c:3: old\n")
+        self.assertEqual(compile_report.compare_diagnostics(results), [
+            {"corpus": "lua", "options": "project", "file": "/lua/b.c",
+             "lines": ["--- b.c:3: old", "+b.c:2: warning: new"]}])
+
+    def test_a_revision_without_any_run_is_not_compared(self):
+        results = whole_results()
+        results["runs"] = [run for run in results["runs"] if run["side"] != "head"]
+        self.assertEqual(compile_report.compare_diagnostics(results), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """What the runs of compile_time.py say: statistics, checks, comparisons and the report."""
 
+import difflib
 import itertools
 import statistics
 import subprocess
@@ -146,3 +147,22 @@ def compare_modules(tools, base, head):
     whole = first_difference(*(text_of(tools / "llvm-dis", path, "-o", "-")
                                for path in (base, head)))
     return {"kind": "debug" if whole else "other", "first": whole}
+
+
+def compare_diagnostics(results):
+    """The sources whose diagnostics differ, with the lines that only one revision gives. Each
+    revision gives the same ones in all its runs, or the results are not whole."""
+    given = {}
+    for run in results["runs"]:
+        units = results["corpora"][run["corpus"]]["units"]
+        for unit, source in zip(units, run.get("sources", [])):
+            by_side = given.setdefault((run["corpus"], run["options"], unit["file"]), {})
+            by_side.setdefault(run["side"], source["diagnostics"])
+    found = []
+    for (corpus, options, file), texts in given.items():
+        if "base" in texts and "head" in texts and texts["base"] != texts["head"]:
+            _, _, *lines = difflib.unified_diff(texts["base"].splitlines(),
+                                                texts["head"].splitlines(), n=0, lineterm="")
+            found.append({"corpus": corpus, "options": options, "file": file,
+                          "lines": [line for line in lines if not line.startswith("@@")]})
+    return found
