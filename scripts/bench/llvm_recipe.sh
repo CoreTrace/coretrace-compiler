@@ -37,6 +37,11 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PACKAGE='1:20.1.8~++20250804090239+87f0227cb601-1~exp1~20250804210352.139'
 # The archive of Ubuntu when apt.llvm.org built that package.
 SNAPSHOT=https://snapshot.ubuntu.com/ubuntu/20250804T210000Z
+# Where apt.llvm.org builds: the length of that path is in the libraries that are built.
+SOURCE=/build/source
+FIRST=$SOURCE/build-llvm
+# Where the recipe builds the second clang, the one that is packaged.
+SECOND=$FIRST/tools/clang/stage2-bins
 LIBRARIES=(lib/libLLVM.so.20.1 lib/libclang-cpp.so.20.1)
 # The names that they are linked under: the first of LIBRARIES is a link to this one.
 LINKED=(lib/libLLVM.so.1 lib/libclang-cpp.so.20.1)
@@ -51,10 +56,6 @@ CALLERS=(lib/IR/CMakeFiles/LLVMCore.dir/BasicBlock.cpp.o
   tools/clang/lib/AST/CMakeFiles/obj.clangAST.dir/DeclTemplate.cpp.o)
 
 measured() { "$HERE/llvm_pgo.sh" measured "$@"; }
-source_of() { (cd "$1"/source/llvm-toolchain-20-*/ && pwd); }
-first_of() { echo "$(source_of "$1")/build-llvm"; }
-# Where the recipe builds the second clang, the one that is packaged.
-second_of() { echo "$(first_of "$1")/tools/clang/stage2-bins"; }
 
 repository_of_apt_llvm_org() { # deb|deb-src
   gpg --dearmor --yes -o /etc/apt/keyrings/apt.llvm.org.gpg "$HERE/../ci/apt.llvm.org.asc"
@@ -84,27 +85,26 @@ prepare() {
 }
 
 sources() { # <work>
-  mkdir -p "$1/source" "$1/facts"
+  mkdir -p "$(dirname "$SOURCE")" "$1/facts"
   # apt checks the digests that the signed index gives, and applies the patches.
-  (cd "$1/source" && apt-get source "llvm-toolchain-20=$PACKAGE" > "$1/facts/source.log" 2>&1)
+  (cd "$(dirname "$SOURCE")" && apt-get source "llvm-toolchain-20=$PACKAGE" \
+    > "$1/facts/source.log" 2>&1 && mv llvm-toolchain-20-*/ "$SOURCE")
   dpkg-query -W -f '${Package} ${Version}\n' | sort > "$1/facts/packages.txt"
 }
 
 recipe_configures() { # <work>
   # As the job of apt.llvm.org that builds it: without its tests.
-  (cd "$(source_of "$1")" && DEB_BUILD_OPTIONS=nocheck measured "$1" configure-first \
+  (cd "$SOURCE" && DEB_BUILD_OPTIONS=nocheck measured "$1" configure-first \
     debian/rules stamps/configure)
 }
 
 configure_as_the_recipe() { # <work>
-  local first
-  first=$(first_of "$1")
-  mkdir -p "$(second_of "$1")" "$first/tools/clang/stage2-stamps"
+  mkdir -p "$SECOND" "$FIRST/tools/clang/stage2-stamps"
   # The last command of its target is the configuration itself.
-  ninja -C "$first" -t commands stage2-configure | grep -E 'stage2-bins"? && ' | tail -1 \
+  ninja -C "$FIRST" -t commands stage2-configure | grep -E 'stage2-bins"? && ' | tail -1 \
     > "$1/facts/configure-second.sh"
   measured "$1" configure-second bash "$1/facts/configure-second.sh"
-  cp "$(second_of "$1")/CMakeCache.txt" "$1/facts/cache-recipe.txt"
+  cp "$SECOND/CMakeCache.txt" "$1/facts/cache-recipe.txt"
 }
 
 first() { # <work>
@@ -112,45 +112,44 @@ first() { # <work>
   # The recipe also builds here a Fortran compiler and, with it, the runtimes. Nothing that is
   # packaged comes from them, and the former takes more memory than the machine has: 6 GB for one
   # file. What `unchanged` gives, against the packages, tells that they are not missed.
-  measured "$1" build-first ninja -j "$(nproc)" -C "$(first_of "$1")" clang
+  measured "$1" build-first ninja -j "$(nproc)" -C "$FIRST" clang
   configure_as_the_recipe "$1"
 }
 
 # What the second one takes from the first, in a file, for another machine: all but its objects and
 # its static libraries. They must be at the same place there.
 pack() { # <work> <file>
-  tar -C "$1" -cf "$2" --no-wildcards-match-slash --exclude='*.o' --exclude='build-llvm/lib/*.a' \
-    source facts
+  tar -cf "$2" --no-wildcards-match-slash --exclude='*.o' --exclude='build-llvm/lib/*.a' \
+    -C / "${SOURCE#/}" -C "$1" facts
 }
 
 unpack() { # <work> <file>
   mkdir -p "$1"
-  tar -C "$1" -xf "$2"
+  tar -C / -xf "$2" "${SOURCE#/}"
+  tar -C "$1" -xf "$2" facts
 }
 
 rehearse() { # <work>
-  local first program
+  local program
   recipe_configures "$1"
   packages_of_apt_llvm_org install clang-20 llvm-20 > /dev/null
-  first=$(first_of "$1")
-  mkdir -p "$first/bin"
+  mkdir -p "$FIRST/bin"
   for program in /usr/lib/llvm-20/bin/*; do
-    ln -sf "$program" "$first/bin/"
+    ln -sf "$program" "$FIRST/bin/"
   done
   # LLVM asks for -no-canonical-prefixes: its headers are looked for beside that name of clang.
   # The recipe has made a directory there, for those of the clang that is not built.
-  rm -rf "$first/lib/clang/20"
-  mkdir -p "$first/lib/clang"
-  ln -s "$(readlink -f /usr/lib/llvm-20/lib/clang/20)" "$first/lib/clang/20"
-  "$first/bin/clang" -no-canonical-prefixes -fsyntax-only -include stddef.h -x c /dev/null
+  rm -rf "$FIRST/lib/clang/20"
+  mkdir -p "$FIRST/lib/clang"
+  ln -s "$(readlink -f /usr/lib/llvm-20/lib/clang/20)" "$FIRST/lib/clang/20"
+  "$FIRST/bin/clang" -no-canonical-prefixes -fsyntax-only -include stddef.h -x c /dev/null
   configure_as_the_recipe "$1"
 }
 
 options_of() { grep -E '^[^#/][^=]*=' "$1" | grep -v ':INTERNAL=' | sort; } # <cache>
 
 configure() { # <work> unchanged|profile [<profile>]
-  local facts="$1/facts" second expected=()
-  second=$(second_of "$1")
+  local facts="$1/facts" expected=()
   case "$2" in
     unchanged) ;;
     profile)
@@ -158,11 +157,11 @@ configure() { # <work> unchanged|profile [<profile>]
       cp "${3:?no profile}" "$1/llvm.profdata"
       expected=("CLANG_VENDOR=CoreTrace" "LLVM_PROFDATA_FILE=$1/llvm.profdata"
         "PACKAGE_VENDOR=CoreTrace")
-      measured "$1" configure-second-again cmake "${expected[@]/#/-D}" "$second"
+      measured "$1" configure-second-again cmake "${expected[@]/#/-D}" "$SECOND"
       ;;
     *) echo "llvm_recipe: unknown build $2" >&2; return 2 ;;
   esac
-  cp "$second/CMakeCache.txt" "$facts/cache-second.txt"
+  cp "$SECOND/CMakeCache.txt" "$facts/cache-second.txt"
   # Nothing else differs from the recipe, and it links with what apt.llvm.org linked with.
   diff <(options_of "$facts/cache-recipe.txt") <(options_of "$facts/cache-second.txt") \
     > "$facts/options.diff" || true
@@ -174,7 +173,7 @@ configure() { # <work> unchanged|profile [<profile>]
 
 foretell() { # <work>
   local file
-  ln -sfn "$(second_of "$1")" "$1/second"
+  ln -sfn "$SECOND" "$1/second"
   "$HERE/llvm_pgo.sh" foretell "$1" second
   # What relink and keep count on.
   for file in "${LINKED[@]}"; do
@@ -185,10 +184,10 @@ foretell() { # <work>
 
 build() { # <work>
   # The recipe builds it with the libraries of the first one at hand.
-  LD_LIBRARY_PATH="$(first_of "$1")/lib" measured "$1" build-second \
-    ninja -d keeprsp -C "$(second_of "$1")" LLVM clang-cpp clang
-  cp "$(second_of "$1")/.ninja_log" "$1/facts/ninja-second.txt"
-  echo "second: $(du -sm "$(second_of "$1")" | cut -f1) MiB of build tree" |
+  LD_LIBRARY_PATH="$FIRST/lib" measured "$1" build-second \
+    ninja -d keeprsp -C "$SECOND" LLVM clang-cpp clang
+  cp "$SECOND/.ninja_log" "$1/facts/ninja-second.txt"
+  echo "second: $(du -sm "$SECOND" | cut -f1) MiB of build tree" |
     tee -a "$1/facts/costs.txt"
 }
 
@@ -201,7 +200,7 @@ package() { # <work> <directory>
   local file
   mkdir -p "$2/lib" "$2/bin"
   for file in "${LIBRARIES[@]}" bin/clang-20; do
-    stripped "$(readlink -f "$(second_of "$1")/$file")" "$2/$file"
+    stripped "$(readlink -f "$SECOND/$file")" "$2/$file"
   done
   {
     echo "functions whose profile is of other code:" \
@@ -246,22 +245,21 @@ against() { # <work> <directory>
 }
 
 relink() { # <work> <directory>
-  local second file index command
-  second=$(second_of "$1")
+  local file index command
   packages_of_apt_llvm_org install lld-20 > /dev/null
   mkdir -p "$2/lib" "$2/bin" "$2/facts"
   for index in 0 1; do
     file=${LINKED[index]}
-    command=$(ninja -C "$second" -t commands -s "$file" | tail -1)
+    command=$(ninja -C "$SECOND" -t commands -s "$file" | tail -1)
     [[ "$command" == *-fuse-ld=gold* ]]
     command=${command//-fuse-ld=gold/--ld-path=/usr/bin/ld.lld-20}
     echo "${command// -o "$file" / -o "$1/by-lld.so" }" > "$1/facts/link.sh"
     grep -qF "$1/by-lld.so" "$1/facts/link.sh"
-    (cd "$second" && LD_LIBRARY_PATH="$(first_of "$1")/lib" \
+    (cd "$SECOND" && LD_LIBRARY_PATH="$FIRST/lib" \
       measured "$1" "link-by-lld-$(basename "$file")" bash "$1/facts/link.sh")
     stripped "$1/by-lld.so" "$2/${LIBRARIES[index]}"
   done
-  stripped "$(readlink -f "$second/bin/clang-20")" "$2/bin/clang-20"
+  stripped "$(readlink -f "$SECOND/bin/clang-20")" "$2/bin/clang-20"
 }
 
 keep() { # <work>
@@ -271,19 +269,18 @@ keep() { # <work>
   /usr/lib/llvm-20/bin/llvm-profdata merge --no-function="$INLINED" "$1/llvm.profdata" \
     -o "$1/kept.profdata" 2>&1 | tee "$1/facts/keep.txt"
   mv "$1/kept.profdata" "$1/llvm.profdata"
-  (cd "$(second_of "$1")" && rm "${CALLERS[@]}")
+  (cd "$SECOND" && rm "${CALLERS[@]}")
   build "$1"
 }
 
 testers() { # <work> <directory>
-  local second file
-  second=$(second_of "$1")
-  LD_LIBRARY_PATH="$(first_of "$1")/lib" measured "$1" build-testers \
-    ninja -C "$second" libclang c-index-test
+  local file
+  LD_LIBRARY_PATH="$FIRST/lib" measured "$1" build-testers \
+    ninja -C "$SECOND" libclang c-index-test
   mkdir -p "$2/bin" "$2/lib" "$2/symbols"
-  stripped "$second/bin/c-index-test" "$2/bin/c-index-test"
-  file=$(readelf -d "$second/bin/c-index-test" | grep -oE 'libclang-20\.so[.0-9]*')
-  stripped "$(readlink -f "$second/lib/$file")" "$2/lib/$file"
+  stripped "$SECOND/bin/c-index-test" "$2/bin/c-index-test"
+  file=$(readelf -d "$SECOND/bin/c-index-test" | grep -oE 'libclang-20\.so[.0-9]*')
+  stripped "$(readlink -f "$SECOND/lib/$file")" "$2/lib/$file"
   # What lost_symbols.py reads of modules of bitcode: there are none, every object is machine code.
   touch "$2"/symbols/{libLLVM,libclang-cpp}.txt
 }
