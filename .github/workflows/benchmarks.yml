@@ -45,15 +45,22 @@
 # apt.llvm.org's but with a profile and ThinLTO (scripts/bench/llvm_pgo.sh). It is built twice from
 # one profile, on two machines, which should give the same files. An artifact of the run, not
 # published; `reduced` only tells what the build would need.
+#
+# On demand with the suite `llvm-recipe`: the same LLVM by the recipe of apt.llvm.org itself, which
+# is run as it is (scripts/bench/llvm_recipe.sh), on the system it was made on. Without `llvm_run`,
+# nothing is added: it must give what apt.llvm.org publishes. With the run of a profile, that
+# profile is all that changes, and the job also links the same objects by lld, then builds again
+# without the profile of the few functions that it inlines everywhere. Each run has one build, which
+# the campaigns b9 measure in their turn; `reduced` rehearses it in a few minutes.
 name: Benchmarks
 
 on:
   workflow_dispatch:
     inputs:
       suite:
-        description: 'instrumentation; compilation: compilations outside instrumentation; llvm: its build for them'
+        description: 'instrumentation; compilation: compilations outside instrumentation; llvm: its build for them; llvm-recipe: by the recipe of apt.llvm.org'
         type: choice
-        options: [instrumentation, compilation, llvm]
+        options: [instrumentation, compilation, llvm, llvm-recipe]
         default: instrumentation
       campaigns:
         description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang, b7b-lib, b8a-check, b8a, b8a-docker, b8a-cold, b9-check, b9-upstream, b9-homogeneous, b9-abi, b9, b9-docker, b9-consumers, b9-peak'
@@ -62,11 +69,11 @@ on:
         description: "compilation: repetitions of each measure, 0 for each campaign's own"
         default: '0'
       reduced:
-        description: 'compilation: one repetition on the first 6 sources of each corpus; llvm: a forecast'
+        description: 'compilation: one repetition on the first 6 sources of each corpus; llvm, llvm-recipe: a forecast'
         type: boolean
         default: false
       llvm_run:
-        description: 'compilation: for b9, the run of the suite llvm whose build is measured; llvm: a run whose profile serves again'
+        description: 'compilation: for b9, the run of a suite llvm whose build is measured; llvm: a run whose profile serves again; llvm-recipe: the run whose profile it adds, none for the recipe as it is'
         default: ''
       llvm_before:
         description: 'compilation: for b9, the run of an earlier build of ours, measured beside it'
@@ -293,6 +300,113 @@ jobs:
       with:
         name: llvm-testers
         path: /work/testers
+        retention-days: 90
+
+  # The recipe of apt.llvm.org itself, as it is or with a profile. Its artifacts have the names of
+  # those of the suite llvm: the campaigns b9 take either.
+  llvm-recipe:
+    name: LLVM by apt.llvm.org's recipe, ${{ inputs.llvm_run == '' && 'as it is' || 'with a profile' }}
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'llvm-recipe'
+    runs-on: ubuntu-24.04
+    # Ubuntu 24.04 of July 2025: apt.llvm.org built its packages on August 4th.
+    container: ubuntu@sha256:7c06e91f61fa88c08cc74f7e1b7c69ae24910d745357e0dfe1d2c0322aaf20f9
+    timeout-minutes: 355
+    env:
+      BUILD: ${{ inputs.llvm_run == '' && 'unchanged' || 'profile' }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install what the recipe asks for, and get its sources
+      run: |
+        scripts/bench/llvm_recipe.sh prepare > prepare.log 2>&1 || { tail -40 prepare.log; exit 1; }
+        scripts/bench/llvm_recipe.sh sources /work || { tail -40 /work/facts/source.log; exit 1; }
+        { lscpu | grep -E '^ *(Model name|CPU\(s\)):'; free -m; df -h /work; } |
+          tee /work/facts/machine.txt
+
+    - name: Get the profile
+      if: inputs.llvm_run != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: llvm-profile
+        path: /work/profile
+        run-id: ${{ inputs.llvm_run }}
+        github-token: ${{ github.token }}
+
+    - name: Build the first clang, or take that of the packages for a rehearsal
+      run: |
+        [[ "$BUILD" == unchanged ]] ||
+          (cd /work/profile && sed 's|/work/|./|' facts/profile-digest.txt | sha256sum -c -)
+        scripts/bench/llvm_recipe.sh ${{ inputs.reduced && 'rehearse' || 'first' }} /work
+        scripts/bench/llvm_recipe.sh configure /work "$BUILD" /work/profile/training/llvm.profdata
+
+    - name: Foretell what the build needs
+      if: inputs.reduced
+      run: scripts/bench/llvm_recipe.sh foretell /work
+
+    - name: Build
+      if: ${{ !inputs.reduced }}
+      run: |
+        scripts/bench/llvm_recipe.sh build /work
+        scripts/bench/llvm_recipe.sh package /work /work/package
+        scripts/bench/llvm_recipe.sh against /work /work/package
+
+    - name: Summary
+      if: always()
+      run: |
+        { echo "### LLVM by apt.llvm.org's recipe: $BUILD"
+          cat /work/facts/{machine,costs,package,against-apt}.txt /work/facts/options.diff \
+            2>/dev/null | sed 's/^/    /' || true
+        } >> "$GITHUB_STEP_SUMMARY"
+        [[ -d /work/package ]] || { mkdir -p /work/package; cp -r /work/facts /work/package/; }
+
+    - name: Keep the build
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-build-1
+        path: /work/package
+        retention-days: 90
+
+    # From here on, what tells the causes apart, once the build is kept: it takes nothing from it.
+    - name: Link the same objects by lld, and build the tools of a test
+      if: ${{ !inputs.reduced }}
+      run: |
+        scripts/bench/llvm_recipe.sh relink /work /work/by-lld
+        scripts/bench/llvm_recipe.sh testers /work /work/testers
+
+    - name: Keep what lld links
+      if: ${{ !inputs.reduced }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-build-lld
+        path: /work/by-lld
+        retention-days: 90
+
+    - name: Keep what checks the build
+      if: ${{ !inputs.reduced }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-testers
+        path: /work/testers
+        retention-days: 90
+
+    - name: Build again without the profile of the functions that it inlines everywhere
+      if: ${{ !inputs.reduced && inputs.llvm_run != '' }}
+      run: |
+        scripts/bench/llvm_recipe.sh keep /work
+        scripts/bench/llvm_recipe.sh package /work /work/kept
+        scripts/bench/llvm_recipe.sh against /work /work/kept
+
+    - name: Keep that build
+      if: ${{ !inputs.reduced && inputs.llvm_run != '' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-build-kept
+        path: /work/kept
         retention-days: 90
 
   compilation:
