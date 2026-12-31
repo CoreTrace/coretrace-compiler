@@ -136,6 +136,15 @@ class Problems(unittest.TestCase):
         self.results["runs"] = []
         self.check("lua, project, 1 thread(s): 18 of 18 runs are missing")
 
+    def test_a_run_given_twice_does_not_stand_for_the_one_that_is_missing(self):
+        self.results["runs"][2] = copy.deepcopy(self.results["runs"][5])
+        self.check("lua, project, 1 thread(s), repetition 2, head: given more than once",
+                   "lua, project, 1 thread(s): 1 of 18 runs are missing")
+
+    def test_a_run_given_twice_is_one_too_many_even_when_none_is_missing(self):
+        self.results["runs"].append(copy.deepcopy(self.results["runs"][5]))
+        self.check("lua, project, 1 thread(s), repetition 2, head: given more than once")
+
     def test_a_crash(self):
         run = self.results["runs"][5]
         for key in ("seconds", "cpu", "peak_kib", "sources"):
@@ -288,6 +297,12 @@ class Summary(unittest.TestCase):
         results = whole_results(lambda side, repetition: 1.0 if side == "head" else 10.0, 9)
         self.assertEqual(self.time(results)["verdict"], "improved")
         del results["runs"][-1]
+        row = self.time(results)
+        self.assertEqual((row["repetitions"], row["verdict"]), (8, "unclear"))
+
+    def test_a_run_given_twice_leaves_one_repetition_less_and_no_verdict(self):
+        results = whole_results(lambda side, repetition: 1.0 if side == "head" else 10.0, 9)
+        results["runs"][2] = copy.deepcopy(results["runs"][5])
         row = self.time(results)
         self.assertEqual((row["repetitions"], row["verdict"]), (8, "unclear"))
 

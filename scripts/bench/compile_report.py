@@ -69,10 +69,31 @@ def label(corpus, options, threads):
     return f"{corpus}, {options}, {threads} thread(s)"
 
 
+def run_name(corpus, options, threads, repetition, side):
+    return f"{label(corpus, options, threads)}, repetition {repetition + 1}, {side}"
+
+
 def pairs(results):
     """Each corpus with each set of options, whatever the threads."""
     return list(dict.fromkeys((corpus, options) for corpus, options, _ in
                               results["configurations"]))
+
+
+def identified(entries, names):
+    """The entries by the values of these names, the first of those that share them; and these
+    values again for each copy, which stands for no entry of its own."""
+    kept, copies = {}, []
+    for entry in entries:
+        key = tuple(entry[name] for name in names)
+        if key in kept:
+            copies.append(key)
+        else:
+            kept[key] = entry
+    return kept, copies
+
+
+def runs_of(results):
+    return identified(results["runs"], ("corpus", "options", "threads", "repetition", "side"))
 
 
 def first_line(text):
@@ -86,17 +107,19 @@ def problems(results):
     found, given = {}, {}
     if results.get("stopped"):
         found[f"the runs stopped: {results['stopped']}"] = True
+    every_run, copies = runs_of(results)
+    for key in copies:
+        found[f"{run_name(*key)}: given more than once"] = True
     for configuration in results["configurations"]:
         corpus, options, threads = configuration
         units = results["corpora"][corpus]["units"]
-        runs = [run for run in results["runs"]
-                if [run["corpus"], run["options"], run["threads"]] == configuration]
+        runs = {key: run for key, run in every_run.items() if [*key[:3]] == configuration}
         expected = results["repetitions"] * len(SIDES)
         if len(runs) < expected:
             found[f"{label(*configuration)}: {expected - len(runs)} of {expected} runs are "
                   "missing"] = True
-        for run in runs:
-            name = f"{label(*configuration)}, repetition {run['repetition'] + 1}, {run['side']}"
+        for key, run in runs.items():
+            name = run_name(*key)
             if "sources" not in run:
                 found[f"{name}: exited with {run['exit']}: {first_line(run['error'])}"] = True
                 continue
@@ -138,17 +161,15 @@ def problems(results):
 def summarize(results):
     """How each measure changes from the base to the head. Results that are not whole announce no
     change: what is missing could be what would have contradicted it."""
-    whole = not problems(results)
+    whole, (runs, _) = not problems(results), runs_of(results)
     rows = []
     for configuration in results["configurations"]:
-        repetitions = {}
-        for run in results["runs"]:
-            if [run["corpus"], run["options"], run["threads"]] == configuration \
-                    and "seconds" in run:
-                repetitions.setdefault(run["repetition"], {})[run["side"]] = run
-        whole_ones = [runs for runs in repetitions.values() if len(runs) == len(SIDES)]
+        repetitions = [{side: runs.get((*configuration, repetition, side), {}) for side in SIDES}
+                       for repetition in range(results["repetitions"])]
+        whole_ones = [sides for sides in repetitions
+                      if all("seconds" in run for run in sides.values())]
         for metric in METRICS if whole_ones else ():
-            values = {side: [runs[side][metric] for runs in whole_ones] for side in SIDES}
+            values = {side: [sides[side][metric] for sides in whole_ones] for side in SIDES}
             change, noise = (interval([100 * (other / base - 1) for base, other in
                                        zip(values["base"], values[side])])
                              for side in ("head", "base again"))
@@ -200,7 +221,7 @@ def diagnostics_given(results):
     """The diagnostics of each source, by corpus, options and file, then by side. Each revision
     gives the same ones in all its runs, or the results are not whole."""
     given = {}
-    for run in results["runs"]:
+    for run in runs_of(results)[0].values():
         units = results["corpora"][run["corpus"]]["units"]
         for unit, source in zip(units, run.get("sources", [])):
             by_side = given.setdefault((run["corpus"], run["options"], unit["file"]), {})
@@ -340,18 +361,15 @@ def conditions(results):
 
 def each_run(results):
     """Every measure, in the order of the repetitions."""
-    rows = []
+    rows, (every_run, _) = [], runs_of(results)
     for configuration in results["configurations"]:
         for side in SIDES:
-            runs = {run["repetition"]: run for run in results["runs"] if [
-                run["corpus"], run["options"], run["threads"], run["side"]] ==
-                [*configuration, side]}
+            runs = [every_run.get((*configuration, repetition, side), {})
+                    for repetition in range(results["repetitions"])]
             for metric, title in METRICS.items():
                 peak = metric == "peak_kib"
-                values = ["-" if metric not in runs.get(repetition, {}) else
-                          f"{runs[repetition][metric] / 1024:.0f}" if peak else
-                          f"{runs[repetition][metric]:.2f}"
-                          for repetition in range(results["repetitions"])]
+                values = ["-" if metric not in run else f"{run[metric] / 1024:.0f}" if peak else
+                          f"{run[metric]:.2f}" for run in runs]
                 rows.append([*configuration, side, f"{title} ({'MiB' if peak else 's'})",
                              " ".join(values)])
     return ["<details><summary>Each run</summary>", "",
