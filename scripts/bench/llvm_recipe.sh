@@ -18,6 +18,7 @@
 #   llvm_recipe.sh configure <work> unchanged|profile [<profile>]
 #   llvm_recipe.sh build <work>                 of the second one, clang and the shared libraries
 #   llvm_recipe.sh package <work> <directory>   what was built, stripped, and what it cost
+#   llvm_recipe.sh against <work> <directory>   the package against the files of apt.llvm.org's
 #
 # Only these files are built, of all that the recipe makes: the whole of it takes ten hours.
 set -euo pipefail
@@ -136,9 +137,42 @@ package() { # <work> <directory>
   cp -r "$1/facts" "$2/"
 }
 
+# One line for each section that a program loads: its name, size and digest. Not the identifier of
+# the build, which differs by nature.
+sections_of() { # <file>
+  local name section
+  section=$(mktemp)
+  objdump -hw "$1" | awk '/CONTENTS, ALLOC/ && $2 != ".note.gnu.build-id" { print $2 }' |
+    while read -r name; do
+      objcopy -O binary --only-section="$name" "$1" "$section"
+      echo "$name $(stat -c %s "$section") $(sha256sum < "$section" | cut -c1-16)"
+    done
+  rm "$section"
+}
+
+against() { # <work> <directory>
+  local theirs="$1/apt" file name
+  mkdir -p "$theirs/lib" "$theirs/bin"
+  (cd "$theirs" && packages_of_apt_llvm_org download libllvm20 libclang-cpp20 clang-20 &&
+    for file in *.deb; do dpkg-deb -x "$file" root; done)
+  for file in "${LIBRARIES[@]}" bin/clang-20; do
+    name=$(basename "$file")
+    [[ "$file" == bin/* ]] && name=clang
+    cp "$(find "$theirs/root" -name "$name" -type f -print -quit)" "$theirs/$file"
+    echo "== $file"
+    diff <(sections_of "$theirs/$file") <(sections_of "$2/$file") && echo "the same sections"
+    nm -D --defined-only "$theirs/$file" | cut -d' ' -f3 | sort > "$theirs/before.txt"
+    nm -D --defined-only "$2/$file" | cut -d' ' -f3 | sort > "$theirs/after.txt"
+    echo "symbols: $(wc -l < "$theirs/before.txt") in the packages," \
+      "$(comm -23 "$theirs"/{before,after}.txt | wc -l) of them are gone," \
+      "$(comm -13 "$theirs"/{before,after}.txt | wc -l) are new"
+  done | tee "$1/facts/against-apt.txt"
+  cp "$1/facts/against-apt.txt" "$2/facts/"
+}
+
 command="${1:?usage: llvm_recipe.sh prepare | <command> <work> ...}"
 shift
 case "$command" in
-  prepare | sources | first | configure | build | package) "$command" "$@" ;;
+  prepare | sources | first | configure | build | package | against) "$command" "$@" ;;
   *) echo "llvm_recipe: unknown command $command" >&2; exit 2 ;;
 esac
