@@ -15,6 +15,7 @@
 #   llvm_recipe.sh sources <work>               its source package
 #   llvm_recipe.sh first <work>                 its configuration, and the clang that it builds
 #                                               first, with GCC: this one compiles the second
+#   llvm_recipe.sh pack|unpack <work> <file>    all of this, for the two builds on other machines
 #   llvm_recipe.sh rehearse <work>              in its place, for a trial: the clang of the packages
 #   llvm_recipe.sh configure <work> unchanged|profile [<profile>]
 #   llvm_recipe.sh foretell <work>              one object in 30, for the time of all of them
@@ -97,8 +98,21 @@ recipe_configures() { # <work>
 first() { # <work>
   recipe_configures "$1"
   # Everything that the second one needs, then its configuration.
-  measured "$1" build-first ninja -C "$(first_of "$1")" stage2-configure
+  # GCC takes more memory than clang: no more of them than there are processors.
+  measured "$1" build-first ninja -j "$(nproc)" -C "$(first_of "$1")" stage2-configure
   cp "$(second_of "$1")/CMakeCache.txt" "$1/facts/cache-recipe.txt"
+}
+
+# What the second one takes from the first, in a file, for another machine: all but its objects and
+# its static libraries. They must be at the same place there.
+pack() { # <work> <file>
+  tar -C "$1" -cf "$2" --no-wildcards-match-slash --exclude='*.o' --exclude='build-llvm/lib/*.a' \
+    source facts
+}
+
+unpack() { # <work> <file>
+  mkdir -p "$1"
+  tar -C "$1" -xf "$2"
 }
 
 rehearse() { # <work>
@@ -270,7 +284,7 @@ testers() { # <work> <directory>
 command="${1:?usage: llvm_recipe.sh prepare | <command> <work> ...}"
 shift
 case "$command" in
-  prepare | sources | first | rehearse | configure | foretell | build | package | against | \
-    relink | testers | keep) "$command" "$@" ;;
+  prepare | sources | first | pack | unpack | rehearse | configure | foretell | build | \
+    package | against | relink | testers | keep) "$command" "$@" ;;
   *) echo "llvm_recipe: unknown command $command" >&2; exit 2 ;;
 esac
