@@ -93,6 +93,9 @@ sources() { # <work>
 }
 
 recipe_configures() { # <work>
+  # What debhelper does before that target. Its config.guess calls the machine x86_64-pc-linux-gnu,
+  # the default target of the packages; LLVM's own calls it x86_64-unknown-linux-gnu.
+  (cd "$SOURCE" && dh build --no-act > "$1/facts/steps.txt" && dh_update_autotools_config)
   # As the job of apt.llvm.org that builds it: without its tests.
   (cd "$SOURCE" && DEB_BUILD_OPTIONS=nocheck measured "$1" configure-first \
     debian/rules stamps/configure)
@@ -169,6 +172,7 @@ configure() { # <work> unchanged|profile [<profile>]
   diff <(sed -nE 's/^> ([^:]+):[A-Z]+=/\1=/p' "$facts/options.diff") \
     <([[ "${#expected[@]}" == 0 ]] || printf '%s\n' "${expected[@]}")
   grep -q '^LLVM_USE_LINKER:[A-Z]*=gold$' "$facts/cache-second.txt"
+  grep -q '^LLVM_DEFAULT_TARGET_TRIPLE:[A-Z]*=x86_64-pc-linux-gnu$' "$facts/cache-second.txt"
 }
 
 foretell() { # <work>
