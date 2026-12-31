@@ -125,6 +125,7 @@ class Problems(unittest.TestCase):
         for run in self.results["runs"]:
             if run["side"] == "head":
                 run["sources"][0].update(bitcode="other", diagnostics="a warning")
+        self.results["outputs"][0]["kind"] = "other"
         self.check()
 
     def test_an_interrupted_command(self):
@@ -335,7 +336,8 @@ class Output(unittest.TestCase):
         results["outputs"][1].update(kind="other", first=["  ret i32 1", "  ret i32 5"])
         for run in results["runs"]:
             if run["side"] == "head":
-                run["sources"][1]["diagnostics"] = "b.c:1: warning: x\n"
+                run["sources"][0]["bitcode"] = "a, changed"
+                run["sources"][1].update(bitcode="b, changed", diagnostics="b.c:1: warning: x\n")
         report = compile_report.markdown(results)
         self.assertIn("**Performance:** 0 improved, 0 regressed, 3 stable, 0 unclear.", report)
         self.assertIn("**Output:** 0 of 2 compilations give the same bitcode, and 1 the same "
@@ -364,6 +366,9 @@ class Output(unittest.TestCase):
     def test_a_module_encoded_otherwise_has_no_line_to_show(self):
         results = whole_results()
         results["outputs"][0].update(kind="other")
+        for run in results["runs"]:
+            if run["side"] == "head":
+                run["sources"][0]["bitcode"] = "a, changed"
         self.assertIn("```diff\nthe same text, encoded otherwise\n```",
                       compile_report.markdown(results))
 
