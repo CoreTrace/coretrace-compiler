@@ -171,6 +171,10 @@ class Problems(unittest.TestCase):
         self.check("lua, project, 1 thread(s), repetition 2, head: exited with -11: "
                    "PLEASE submit a bug report")
 
+    def test_a_failure_whose_run_has_measures_all_the_same(self):
+        self.results["runs"][5]["exit"] = -11
+        self.check("lua, project, 1 thread(s), repetition 2, head: exited with -11: ")
+
     def test_a_source_that_only_one_revision_compiles_is_named_once(self):
         for run in self.results["runs"]:
             if run["side"] == "head":
@@ -327,6 +331,11 @@ class Summary(unittest.TestCase):
         results["runs"][2] = copy.deepcopy(results["runs"][5])
         row = self.time(results)
         self.assertEqual((row["repetitions"], row["verdict"]), (8, "unclear"))
+
+    def test_the_measures_of_a_run_that_failed_are_left_out(self):
+        results = whole_results(repetitions=9)
+        results["runs"][5]["exit"] = 1
+        self.assertEqual(self.time(results)["repetitions"], 8)
 
     def test_a_measure_without_one_whole_repetition_is_left_out(self):
         results = whole_results()

@@ -125,8 +125,9 @@ def problems(results):
                   "missing"] = True
         for key, run in runs.items():
             name = run_name(*key)
-            if "sources" not in run:
-                found[f"{name}: exited with {run['exit']}: {first_line(run['error'])}"] = True
+            if run["exit"] != 0 or "sources" not in run:
+                found[f"{name}: exited with {run['exit']}: "
+                      f"{first_line(run.get('error', ''))}"] = True
                 continue
             if len(run["sources"]) != len(units):
                 found[f"{name}: {len(run['sources'])} of {len(units)} sources"] = True
@@ -172,7 +173,7 @@ def summarize(results):
         repetitions = [{side: runs.get((*configuration, repetition, side), {}) for side in SIDES}
                        for repetition in range(results["repetitions"])]
         whole_ones = [sides for sides in repetitions
-                      if all("seconds" in run for run in sides.values())]
+                      if all("seconds" in run and run["exit"] == 0 for run in sides.values())]
         for metric in METRICS if whole_ones else ():
             values = {side: [sides[side][metric] for sides in whole_ones] for side in SIDES}
             change, noise = (interval([100 * (other / base - 1) for base, other in
