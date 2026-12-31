@@ -345,7 +345,14 @@ jobs:
 
     - name: Foretell what the build needs
       if: inputs.reduced
-      run: scripts/bench/llvm_recipe.sh foretell /work
+      run: |
+        scripts/bench/llvm_recipe.sh foretell /work
+        # The files of the packages in place of the build: nothing must differ.
+        mkdir -p /work/same/{lib,bin,facts}
+        cp -L /usr/lib/llvm-20/lib/lib{LLVM,clang-cpp}.so.20.1 /work/same/lib/
+        cp -L /usr/lib/llvm-20/bin/clang /work/same/bin/clang-20
+        scripts/bench/llvm_recipe.sh against /work /work/same
+        test "$(grep -c 'the same sections' /work/facts/against-apt.txt)" = 3
 
     - name: Build
       if: ${{ !inputs.reduced }}
