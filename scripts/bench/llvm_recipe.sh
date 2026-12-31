@@ -6,8 +6,9 @@
 # what a profile (PGO) alone changes:
 #   unchanged   the recipe as it is. It must give what apt.llvm.org publishes: whatever the next
 #               build changes is then due to the profile, not to the place where it was built
-#   profile     the same, with two more options: the profile that llvm_pgo.sh trained, and the name
-#               of the vendor, so that one build is not taken for the other
+#   profile     the same, with two more options: the profile that llvm_pgo.sh trained, less eight
+#               functions that programs may need, and the name of the vendor, so that one build is
+#               not taken for the other
 # An experiment; nothing here is installed or published. In order, as root, in a container of the
 # image of Ubuntu 24.04 that benchmarks.yml names for it:
 #
@@ -25,8 +26,6 @@
 #
 # Then, on what is built, for what else may change the symbols of the libraries:
 #   llvm_recipe.sh relink <work> <directory>    the same objects, linked by lld
-#   llvm_recipe.sh keep <work>                  the four functions that a profile has inlined
-#                                               everywhere, without theirs: build and package again
 #   llvm_recipe.sh testers <work> <directory>   c-index-test and its libclang, of the same build
 #
 # Only these files are built, of all that the recipe makes, and what they need: the whole of it
@@ -52,8 +51,6 @@ INLINED+='|24RedeclarableTemplateDecl21addSpecializationImplI'
 INLINED+='|10BasicBlock9setParentE'
 INLINED+='|(20FunctionTemplateDecl17a|17ClassTemplateDecl17A|15VarTemplateDecl17A)'
 INLINED+='ddSpecializationE)'
-CALLERS=(lib/IR/CMakeFiles/LLVMCore.dir/BasicBlock.cpp.o
-  tools/clang/lib/AST/CMakeFiles/obj.clangAST.dir/DeclTemplate.cpp.o)
 
 measured() { "$HERE/llvm_pgo.sh" measured "$@"; }
 
@@ -151,13 +148,24 @@ rehearse() { # <work>
 
 options_of() { grep -E '^[^#/][^=]*=' "$1" | grep -v ':INTERNAL=' | sort; } # <cache>
 
+# With no count of their own, the calls to these functions are weighed as they are without a profile.
+without_the_inlined() { # <work> <profile>
+  local tools="$1/profdata" file
+  mkdir -p "$tools"
+  # Unpacked, not installed: the recipe is still at work.
+  (cd "$tools" && packages_of_apt_llvm_org download llvm-20 libllvm20 > /dev/null &&
+    for file in *.deb; do dpkg-deb -x "$file" .; done)
+  LD_LIBRARY_PATH="$tools/usr/lib/x86_64-linux-gnu" "$tools/usr/lib/llvm-20/bin/llvm-profdata" \
+    merge --no-function="$INLINED" "$2" -o "$1/llvm.profdata" 2>&1 | tee "$1/facts/profile.txt"
+  grep -q '^8 of ' "$1/facts/profile.txt"
+}
+
 configure() { # <work> unchanged|profile [<profile>]
   local facts="$1/facts" expected=()
   case "$2" in
     unchanged) ;;
     profile)
-      # keep changes it: a copy.
-      cp "${3:?no profile}" "$1/llvm.profdata"
+      without_the_inlined "$1" "${3:?no profile}"
       expected=("CLANG_VENDOR=CoreTrace" "LLVM_PROFDATA_FILE=$1/llvm.profdata"
         "PACKAGE_VENDOR=CoreTrace")
       measured "$1" configure-second-again cmake "${expected[@]/#/-D}" "$SECOND"
@@ -179,11 +187,10 @@ foretell() { # <work>
   local file
   ln -sfn "$SECOND" "$1/second"
   "$HERE/llvm_pgo.sh" foretell "$1" second
-  # What relink and keep count on.
+  # What relink counts on.
   for file in "${LINKED[@]}"; do
     ninja -C "$1/second" -t commands -s "$file" | tail -1 | grep -oE -- "-fuse-ld=gold|-o $file "
   done
-  ninja -C "$1/second" -n "${CALLERS[@]}" | tail -1
 }
 
 build() { # <work>
@@ -266,17 +273,6 @@ relink() { # <work> <directory>
   stripped "$(readlink -f "$SECOND/bin/clang-20")" "$2/bin/clang-20"
 }
 
-keep() { # <work>
-  # With no count of their own, the calls are weighed as they are without a profile. The other
-  # files are left as they are: they hold no code of these functions.
-  packages_of_apt_llvm_org install llvm-20 > /dev/null
-  /usr/lib/llvm-20/bin/llvm-profdata merge --no-function="$INLINED" "$1/llvm.profdata" \
-    -o "$1/kept.profdata" 2>&1 | tee "$1/facts/keep.txt"
-  mv "$1/kept.profdata" "$1/llvm.profdata"
-  (cd "$SECOND" && rm "${CALLERS[@]}")
-  build "$1"
-}
-
 testers() { # <work> <directory>
   local file
   LD_LIBRARY_PATH="$FIRST/lib" measured "$1" build-testers \
@@ -293,6 +289,6 @@ command="${1:?usage: llvm_recipe.sh prepare | <command> <work> ...}"
 shift
 case "$command" in
   prepare | sources | first | pack | unpack | rehearse | configure | foretell | build | \
-    package | against | relink | testers | keep) "$command" "$@" ;;
+    package | against | relink | testers) "$command" "$@" ;;
   *) echo "llvm_recipe: unknown command $command" >&2; exit 2 ;;
 esac
