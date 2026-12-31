@@ -24,8 +24,10 @@ add_subdirectory("${CORETRACE_COMPILER_DIR}" coretrace-compiler EXCLUDE_FROM_ALL
 add_executable(compile_all compile_all.cpp)
 target_link_libraries(compile_all PRIVATE cc::compilerlib_static Threads::Threads)
 
-# What the results say of the build.
+# What the results say of the build, and where the compilerlib that it links really comes from.
+get_target_property(compilerlib_directory cc::compilerlib_static SOURCE_DIR)
 file(WRITE "${CMAKE_BINARY_DIR}/toolchain.json" "{
+  \"compilerlib\": \"${compilerlib_directory}\",
   \"llvm\": \"${LLVM_PACKAGE_VERSION}\",
   \"llvm_dir\": \"${LLVM_DIR}\",
   \"clang_dir\": \"${Clang_DIR}\",

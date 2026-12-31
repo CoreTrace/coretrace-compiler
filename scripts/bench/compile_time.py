@@ -214,7 +214,12 @@ def build(sources, directory, log, jobs, cmake=()):
             "-DCMAKE_BUILD_TYPE=Release", f"-DCORETRACE_COMPILER_DIR={sources}"],
            ["cmake", "--build", str(directory), "--target", "compile_all", "--parallel",
             str(jobs)])
-    return directory / "compile_all", json.loads((directory / "toolchain.json").read_text())
+    toolchain = json.loads((directory / "toolchain.json").read_text())
+    # A toolchain file, among others, has the last word on any variable.
+    used = Path(toolchain.pop("compilerlib")).resolve()
+    if not used.is_relative_to(sources.resolve()):
+        sys.exit(f"{directory} was built from {used}, not from {sources}")
+    return directory / "compile_all", toolchain
 
 
 def clang_of(program, tools, directory):

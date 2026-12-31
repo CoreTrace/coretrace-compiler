@@ -259,6 +259,14 @@ class Build(TemporaryDirectory):
         self.assertEqual(self.built_from(one, "-U", "CORETRACE_*", "-C", str(cache), "-D",
                                          f"CORETRACE_COMPILER_DIR:PATH={two}"), "one")
 
+    def test_a_program_built_from_other_sources_is_refused(self):
+        one, two = self.revision("one"), self.revision("two")
+        # As a toolchain file could: it is read after every argument.
+        late = self.root / "late.cmake"
+        late.write_text(f'set(CORETRACE_COMPILER_DIR "{two}" CACHE PATH "" FORCE)\n')
+        with self.assertRaisesRegex(SystemExit, "built from .*/two, not from .*/one$"):
+            self.built_from(one, f"-DCMAKE_PROJECT_INCLUDE={late}")
+
 
 FAKE = """#!%s
 import json, pathlib, sys
