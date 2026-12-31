@@ -205,6 +205,12 @@ class Problems(unittest.TestCase):
         self.check("lua, project: a.c compiles with the base and gives no bitcode",
                    "lua, project: a.c compiles with the head and gives no bitcode")
 
+    def test_a_digest_that_is_empty_is_no_bitcode(self):
+        for run in self.results["runs"]:
+            run["sources"][0]["bitcode"] = ""
+        self.check("lua, project: a.c compiles with the base and gives no bitcode",
+                   "lua, project: a.c compiles with the head and gives no bitcode")
+
     def test_modules_that_were_not_compared(self):
         del self.results["outputs"][0]
         self.check("lua, project: 1 of 2 sources were not compared")

@@ -184,7 +184,7 @@ def problems(results):
                 if not source["ok"]:
                     found[f"{corpus}, {options}: {file} does not compile with the {revision}: "
                           f"{first_line(source['diagnostics'])}"] = True
-                elif source["bitcode"] is None:
+                elif not source["bitcode"]:
                     found[f"{corpus}, {options}: {file} compiles with the {revision} and gives "
                           "no bitcode"] = True
     comparisons, others = comparisons_of(results)
