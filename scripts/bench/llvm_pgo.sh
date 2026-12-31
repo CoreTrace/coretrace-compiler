@@ -290,10 +290,11 @@ testers() { # <work> <directory>
   "$LLVM/bin/llvm-strip" --strip-unneeded "$2/bin/c-index-test" "$2/lib/$file"
 }
 
+# measured is there for llvm_recipe.sh.
 command="${1:?usage: llvm_pgo.sh prepare | sources|configure|foretell|build|train|package|symbols|testers <work> ...}"
 shift
 case "$command" in
-  prepare | sources | configure | foretell | build | train | package | symbols | testers)
+  prepare | sources | configure | foretell | build | train | package | symbols | testers | measured)
     "$command" "$@"
     ;;
   *) echo "llvm_pgo: unknown command $command" >&2; exit 2 ;;
