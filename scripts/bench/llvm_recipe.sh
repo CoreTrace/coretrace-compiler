@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#
+# LLVM 20.1.8 for Linux x86_64 by the recipe of apt.llvm.org itself, debian/rules in its source
+# package: it is run, not imitated, and no file of it nor of LLVM is changed. Two builds, to tell
+# what a profile (PGO) alone changes:
+#   unchanged   the recipe as it is. It must give what apt.llvm.org publishes: whatever the next
+#               build changes is then due to the profile, not to the place where it was built
+#   profile     the same, with two more options: the profile that llvm_pgo.sh trained, and the name
+#               of the vendor, so that one build is not taken for the other
+# An experiment; nothing here is installed or published. In order, as root, in a container of the
+# image of Ubuntu 24.04 that benchmarks.yml names for it:
+#
+#   llvm_recipe.sh prepare                      what the recipe asks for, as of the day of its build
+#   llvm_recipe.sh sources <work>               its source package
+#   llvm_recipe.sh first <work>                 its configuration, and the clang that it builds
+#                                               first, with GCC: this one compiles the second
+#   llvm_recipe.sh configure <work> unchanged|profile [<profile>]
+#   llvm_recipe.sh build <work>                 of the second one, clang and the shared libraries
+#   llvm_recipe.sh package <work> <directory>   what was built, stripped, and what it cost
+#
+# Only these files are built, of all that the recipe makes: the whole of it takes ten hours.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PACKAGE='1:20.1.8~++20250804090239+87f0227cb601-1~exp1~20250804210352.139'
+# The archive of Ubuntu when apt.llvm.org built that package.
+SNAPSHOT=https://snapshot.ubuntu.com/ubuntu/20250804T210000Z
+LIBRARIES=(lib/libLLVM.so.20.1 lib/libclang-cpp.so.20.1)
+
+measured() { "$HERE/llvm_pgo.sh" measured "$@"; }
+source_of() { (cd "$1"/source/llvm-toolchain-20-*/ && pwd); }
+first_of() { echo "$(source_of "$1")/build-llvm"; }
+# Where the recipe builds the second clang, the one that is packaged.
+second_of() { echo "$(first_of "$1")/tools/clang/stage2-bins"; }
+
+repository_of_apt_llvm_org() { # deb|deb-src
+  gpg --dearmor --yes -o /etc/apt/keyrings/apt.llvm.org.gpg "$HERE/../ci/apt.llvm.org.asc"
+  echo "$1 [signed-by=/etc/apt/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/noble/" \
+    "llvm-toolchain-noble-20 main" > "/etc/apt/sources.list.d/apt.llvm.org-$1.list"
+  apt-get update
+}
+
+# Not there while the recipe is at work: apt.llvm.org's machines had none of its packages.
+packages_of_apt_llvm_org() { # install|download <package>...
+  local command="$1" packages
+  shift
+  [[ -e /etc/apt/sources.list.d/apt.llvm.org-deb.list ]] || repository_of_apt_llvm_org deb
+  packages=("${@/%/=$PACKAGE}")
+  DEBIAN_FRONTEND=noninteractive apt-get "$command" -y --no-install-recommends "${packages[@]}"
+}
+
+prepare() {
+  sed -i -E "s|^URIs: .*|URIs: $SNAPSHOT/|" /etc/apt/sources.list.d/ubuntu.sources
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get -o Acquire::https::Verify-Peer=false update
+  apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates
+  # Before what the recipe asks for: "lld | binutils-gold" is then met, as it was there.
+  apt-get install -y --no-install-recommends build-essential dpkg-dev gnupg time
+  repository_of_apt_llvm_org deb-src
+  apt-get build-dep -y --no-install-recommends "llvm-toolchain-20=$PACKAGE"
+}
+
+sources() { # <work>
+  mkdir -p "$1/source" "$1/facts"
+  # apt checks the digests that the signed index gives, and applies the patches.
+  (cd "$1/source" && apt-get source "llvm-toolchain-20=$PACKAGE" > "$1/facts/source.log" 2>&1)
+  dpkg-query -W -f '${Package} ${Version}\n' | sort > "$1/facts/packages.txt"
+}
+
+recipe_configures() { # <work>
+  # As the job of apt.llvm.org that builds it: without its tests.
+  (cd "$(source_of "$1")" && DEB_BUILD_OPTIONS=nocheck measured "$1" configure-first \
+    debian/rules stamps/configure)
+}
+
+first() { # <work>
+  recipe_configures "$1"
+  # Everything that the second one needs, then its configuration.
+  measured "$1" build-first ninja -C "$(first_of "$1")" stage2-configure
+  cp "$(second_of "$1")/CMakeCache.txt" "$1/facts/cache-recipe.txt"
+}
+
+options_of() { grep -E '^[^#/][^=]*=' "$1" | grep -v ':INTERNAL=' | sort; } # <cache>
+
+configure() { # <work> unchanged|profile [<profile>]
+  local facts="$1/facts" second expected=()
+  second=$(second_of "$1")
+  case "$2" in
+    unchanged) ;;
+    profile)
+      # keep changes it: a copy.
+      cp "${3:?no profile}" "$1/llvm.profdata"
+      expected=("CLANG_VENDOR=CoreTrace" "LLVM_PROFDATA_FILE=$1/llvm.profdata"
+        "PACKAGE_VENDOR=CoreTrace")
+      measured "$1" configure-second-again cmake "${expected[@]/#/-D}" "$second"
+      ;;
+    *) echo "llvm_recipe: unknown build $2" >&2; return 2 ;;
+  esac
+  cp "$second/CMakeCache.txt" "$facts/cache-second.txt"
+  # Nothing else differs from the recipe, and it links with what apt.llvm.org linked with.
+  diff <(options_of "$facts/cache-recipe.txt") <(options_of "$facts/cache-second.txt") \
+    > "$facts/options.diff" || true
+  cat "$facts/options.diff"
+  diff <(sed -nE 's/^> ([^:]+):[A-Z]+=/\1=/p' "$facts/options.diff") \
+    <([[ "${#expected[@]}" == 0 ]] || printf '%s\n' "${expected[@]}")
+  grep -q '^LLVM_USE_LINKER:[A-Z]*=gold$' "$facts/cache-second.txt"
+}
+
+build() { # <work>
+  # The recipe builds it with the libraries of the first one at hand.
+  LD_LIBRARY_PATH="$(first_of "$1")/lib" measured "$1" build-second \
+    ninja -d keeprsp -C "$(second_of "$1")" LLVM clang-cpp clang
+  cp "$(second_of "$1")/.ninja_log" "$1/facts/ninja-second.txt"
+  echo "second: $(du -sm "$(second_of "$1")" | cut -f1) MiB of build tree" |
+    tee -a "$1/facts/costs.txt"
+}
+
+stripped() { # <file> <copy>
+  # As dh_strip does.
+  strip --strip-unneeded --remove-section=.comment --remove-section=.note -o "$2" "$1"
+}
+
+package() { # <work> <directory>
+  local file
+  mkdir -p "$2/lib" "$2/bin"
+  for file in "${LIBRARIES[@]}" bin/clang-20; do
+    stripped "$(readlink -f "$(second_of "$1")/$file")" "$2/$file"
+  done
+  {
+    echo "functions whose profile is of other code:" \
+      "$(grep -c 'hash mismatch\|profile-instr-out-of-date' "$1/facts/build-second.log" || true)"
+    "$2/bin/clang-20" --version
+    (cd "$2" && sha256sum bin/* lib/* && stat -c '%s bytes %n' bin/* lib/*)
+  } | tee "$1/facts/package.txt"
+  cp -r "$1/facts" "$2/"
+}
+
+command="${1:?usage: llvm_recipe.sh prepare | <command> <work> ...}"
+shift
+case "$command" in
+  prepare | sources | first | configure | build | package) "$command" "$@" ;;
+  *) echo "llvm_recipe: unknown command $command" >&2; exit 2 ;;
+esac
