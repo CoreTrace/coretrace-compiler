@@ -150,11 +150,17 @@ configure() { # <work> instrumented|optimized [<profile>]
 
 # Runs a command, its output in a log, and says what it used.
 measured() { # <work> <name> <command>...
-  local facts="$1/facts" name="$2" sampler status=0
+  local facts="$1/facts" name="$2" sampler status=0 said=0
   shift 2
+  # Now and then in the log of the job as well: a machine that dies takes the files with it.
   while sleep 5; do
     echo "$(awk '/^MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)" \
-      "$(df -m --output=avail "$facts" | tail -1)"
+      "$(df -m --output=avail "$facts" | tail -1)" | tee "$facts/$name.last"
+    if ((SECONDS / 120 > said)); then
+      said=$((SECONDS / 120))
+      echo "$name, $((SECONDS / 60)) min: $(tr -s ' ' < "$facts/$name.last") MiB of memory and of" \
+        "disk left; $(tail -1 "$facts/$name.log" | cut -c1-90)" >&2
+    fi
   done > "$facts/$name.samples" &
   sampler=$!
   /usr/bin/time -v -o "$facts/$name.time" "$@" > "$facts/$name.log" 2>&1 || status=$?
