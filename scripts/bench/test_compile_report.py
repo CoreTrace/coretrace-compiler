@@ -175,6 +175,24 @@ class Problems(unittest.TestCase):
         self.results["runs"][5]["exit"] = -11
         self.check("lua, project, 1 thread(s), repetition 2, head: exited with -11: ")
 
+    def test_a_value_that_measures_nothing(self):
+        # A compilation takes time and memory: none of these can be 0, and the base divides.
+        for metric in ("seconds", "cpu", "peak_kib"):
+            for value in (0, 0.0, -1.5, float("nan"), float("inf"), None, "1.0", True):
+                for index, side in enumerate(compile_report.SIDES):
+                    with self.subTest(metric=metric, value=value, side=side):
+                        self.results = whole_results()
+                        self.results["runs"][index][metric] = value
+                        self.check(f"lua, project, 1 thread(s), repetition 1, {side}: {metric} "
+                                   f"is {value}, not a positive number")
+
+    def test_a_measure_that_is_missing(self):
+        for metric in ("seconds", "cpu", "peak_kib"):
+            with self.subTest(metric):
+                self.results = whole_results()
+                del self.results["runs"][0][metric]
+                self.check(f"lua, project, 1 thread(s), repetition 1, base: {metric} is missing")
+
     def test_a_source_that_only_one_revision_compiles_is_named_once(self):
         for run in self.results["runs"]:
             if run["side"] == "head":
@@ -337,6 +355,16 @@ class Summary(unittest.TestCase):
         results["runs"][5]["exit"] = 1
         self.assertEqual(self.time(results)["repetitions"], 8)
 
+    def test_a_repetition_with_an_invalid_measure_is_left_out(self):
+        for metric in ("seconds", "cpu", "peak_kib"):
+            for value in (0, -1.5, float("nan"), "1.0", None):
+                with self.subTest(metric=metric, value=value):
+                    results = whole_results(repetitions=9)
+                    results["runs"][0][metric] = value
+                    self.assertEqual([(row["repetitions"], row["change"], row["verdict"]) for row in
+                                      compile_report.summarize(results)],
+                                     [(8, (0, 0, 0), "unclear")] * 3)
+
     def test_a_measure_without_one_whole_repetition_is_left_out(self):
         results = whole_results()
         results["runs"] = results["runs"][:2]
@@ -460,6 +488,17 @@ class Conditions(unittest.TestCase):
         run.update(exit=1, error="")
         self.assertIn("| base | Time (s) | 1.00 - 1.02 1.03 1.04 1.05 |",
                       compile_report.markdown(self.results))
+
+    def test_an_invalid_measure_is_named_and_its_place_is_left_empty(self):
+        for value in (0, -1.5, float("nan"), "1.0", None):
+            with self.subTest(value):
+                results = copy.deepcopy(self.results)
+                results["runs"][3]["seconds"] = value
+                report = compile_report.markdown(results)
+                self.assertIn("| base | Time (s) | 1.00 - 1.02 1.03 1.04 1.05 |", report)
+                self.assertIn("> - lua, project, 1 thread(s), repetition 2, base: seconds is "
+                              f"{value}, not a positive number", report)
+                self.assertIn("0 improved, 0 regressed, 0 stable, 3 unclear", report)
 
     def test_the_results_read_again_give_the_same_report(self):
         self.assertEqual(compile_report.markdown(json.loads(json.dumps(self.results))),

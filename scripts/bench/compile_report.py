@@ -4,6 +4,7 @@
 
 import difflib
 import itertools
+import math
 import statistics
 import subprocess
 from pathlib import Path
@@ -100,6 +101,11 @@ def runs_of(results):
                       expected)
 
 
+def is_measure(value):
+    """Whether a value can be the time or the memory that a compilation took: more than nothing."""
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
 def first_line(text):
     return (text.splitlines() or [""])[0]
 
@@ -129,6 +135,11 @@ def problems(results):
                 found[f"{name}: exited with {run['exit']}: "
                       f"{first_line(run.get('error', ''))}"] = True
                 continue
+            for metric in METRICS:
+                if metric not in run:
+                    found[f"{name}: {metric} is missing"] = True
+                elif not is_measure(run[metric]):
+                    found[f"{name}: {metric} is {run[metric]}, not a positive number"] = True
             if len(run["sources"]) != len(units):
                 found[f"{name}: {len(run['sources'])} of {len(units)} sources"] = True
             revision = run["side"].split()[0]
@@ -173,7 +184,8 @@ def summarize(results):
         repetitions = [{side: runs.get((*configuration, repetition, side), {}) for side in SIDES}
                        for repetition in range(results["repetitions"])]
         whole_ones = [sides for sides in repetitions
-                      if all("seconds" in run and run["exit"] == 0 for run in sides.values())]
+                      if all(run.get("exit") == 0 and is_measure(run.get(metric))
+                             for run in sides.values() for metric in METRICS)]
         for metric in METRICS if whole_ones else ():
             values = {side: [sides[side][metric] for sides in whole_ones] for side in SIDES}
             change, noise = (interval([100 * (other / base - 1) for base, other in
@@ -374,8 +386,9 @@ def each_run(results):
                     for repetition in range(results["repetitions"])]
             for metric, title in METRICS.items():
                 peak = metric == "peak_kib"
-                values = ["-" if metric not in run else f"{run[metric] / 1024:.0f}" if peak else
-                          f"{run[metric]:.2f}" for run in runs]
+                values = ["-" if not is_measure(run.get(metric)) else
+                          f"{run[metric] / 1024:.0f}" if peak else f"{run[metric]:.2f}"
+                          for run in runs]
                 rows.append([*configuration, side, f"{title} ({'MiB' if peak else 's'})",
                              " ".join(values)])
     return ["<details><summary>Each run</summary>", "",
