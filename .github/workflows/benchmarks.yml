@@ -76,7 +76,7 @@ on:
         description: 'compilation: for b9, the run of a suite llvm whose build is measured; llvm: a run whose profile serves again; llvm-recipe: the run whose profile it adds, none for the recipe as it is'
         default: ''
       llvm_before:
-        description: 'compilation: for b9, the run of an earlier build of ours, measured beside it'
+        description: 'compilation: for b9, the run of an earlier build of ours, measured beside it; llvm-recipe: a run whose first clang serves again'
         default: ''
   pull_request:
     branches: [ main ]
@@ -302,11 +302,42 @@ jobs:
         path: /work/testers
         retention-days: 90
 
+  # The clang that the recipe of apt.llvm.org builds first, with GCC: the same for both builds.
+  llvm-recipe-first:
+    name: LLVM by apt.llvm.org's recipe, the first clang
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'llvm-recipe' && !inputs.reduced && inputs.llvm_before == ''
+    runs-on: ubuntu-24.04
+    container: ubuntu@sha256:7c06e91f61fa88c08cc74f7e1b7c69ae24910d745357e0dfe1d2c0322aaf20f9
+    timeout-minutes: 355
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Build it
+      run: |
+        scripts/bench/llvm_recipe.sh prepare > prepare.log 2>&1 || { tail -40 prepare.log; exit 1; }
+        scripts/bench/llvm_recipe.sh sources /work || { tail -40 /work/facts/source.log; exit 1; }
+        lscpu | grep -E '^ *(Model name|CPU\(s\)):' | tee /work/facts/machine-first.txt
+        scripts/bench/llvm_recipe.sh first /work
+        scripts/bench/llvm_recipe.sh pack /work /work/first.tar
+        ls -l /work/first.tar
+
+    - name: Keep it
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-recipe-first
+        path: /work/first.tar
+        retention-days: 30
+
   # The recipe of apt.llvm.org itself, as it is or with a profile. Its artifacts have the names of
   # those of the suite llvm: the campaigns b9 take either.
   llvm-recipe:
     name: LLVM by apt.llvm.org's recipe, ${{ inputs.llvm_run == '' && 'as it is' || 'with a profile' }}
-    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'llvm-recipe'
+    needs: llvm-recipe-first
+    if: ${{ !cancelled() && inputs.suite == 'llvm-recipe' && (needs.llvm-recipe-first.result == 'success' || inputs.reduced || inputs.llvm_before != '') }}
     runs-on: ubuntu-24.04
     # Ubuntu 24.04 of July 2025: apt.llvm.org built its packages on August 4th.
     container: ubuntu@sha256:7c06e91f61fa88c08cc74f7e1b7c69ae24910d745357e0dfe1d2c0322aaf20f9
@@ -320,10 +351,24 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    - name: Get the first clang
+      if: ${{ !inputs.reduced }}
+      uses: actions/download-artifact@v4
+      with:
+        name: llvm-recipe-first
+        path: /work-first
+        run-id: ${{ inputs.llvm_before || github.run_id }}
+        github-token: ${{ github.token }}
+
     - name: Install what the recipe asks for, and get its sources
       run: |
         scripts/bench/llvm_recipe.sh prepare > prepare.log 2>&1 || { tail -40 prepare.log; exit 1; }
-        scripts/bench/llvm_recipe.sh sources /work || { tail -40 /work/facts/source.log; exit 1; }
+        if [[ -e /work-first/first.tar ]]; then
+          scripts/bench/llvm_recipe.sh unpack /work /work-first/first.tar
+          rm /work-first/first.tar
+        else
+          scripts/bench/llvm_recipe.sh sources /work || { tail -40 /work/facts/source.log; exit 1; }
+        fi
         { lscpu | grep -E '^ *(Model name|CPU\(s\)):'; free -m; df -h /work; } |
           tee /work/facts/machine.txt
 
@@ -336,11 +381,11 @@ jobs:
         run-id: ${{ inputs.llvm_run }}
         github-token: ${{ github.token }}
 
-    - name: Build the first clang, or take that of the packages for a rehearsal
+    - name: Configure the second clang
       run: |
         [[ "$BUILD" == unchanged ]] ||
           (cd /work/profile && sed 's|/work/|./|' facts/profile-digest.txt | sha256sum -c -)
-        scripts/bench/llvm_recipe.sh ${{ inputs.reduced && 'rehearse' || 'first' }} /work
+        [[ -e /work/facts/cache-recipe.txt ]] || scripts/bench/llvm_recipe.sh rehearse /work
         scripts/bench/llvm_recipe.sh configure /work "$BUILD" /work/profile/training/llvm.profdata
 
     - name: Foretell what the build needs
