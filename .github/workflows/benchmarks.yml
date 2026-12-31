@@ -446,21 +446,6 @@ jobs:
         path: /work/testers
         retention-days: 90
 
-    - name: Build again without the profile of the functions that it inlines everywhere
-      if: ${{ !inputs.reduced && inputs.llvm_run != '' }}
-      run: |
-        scripts/bench/llvm_recipe.sh keep /work
-        scripts/bench/llvm_recipe.sh package /work /work/kept
-        scripts/bench/llvm_recipe.sh against /work /work/kept
-
-    - name: Keep that build
-      if: ${{ !inputs.reduced && inputs.llvm_run != '' }}
-      uses: actions/upload-artifact@v4
-      with:
-        name: llvm-build-kept
-        path: /work/kept
-        retention-days: 90
-
   compilation:
     name: Compilation ${{ matrix.campaign }} (ubuntu-24.04, LLVM 20)
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'compilation'
