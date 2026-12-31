@@ -36,6 +36,8 @@ PACKAGE='1:20.1.8~++20250804090239+87f0227cb601-1~exp1~20250804210352.139'
 # The archive of Ubuntu when apt.llvm.org built that package.
 SNAPSHOT=https://snapshot.ubuntu.com/ubuntu/20250804T210000Z
 LIBRARIES=(lib/libLLVM.so.20.1 lib/libclang-cpp.so.20.1)
+# The names that they are linked under: the first of LIBRARIES is a link to this one.
+LINKED=(lib/libLLVM.so.1 lib/libclang-cpp.so.20.1)
 # The functions of templates that no program can compile for itself, and that a profile has inlined
 # in the one place that calls each: these, then those that call them.
 INLINED='(21SymbolTableListTraitsINS_11InstructionE.*15setSymTabObjectIPNS_8FunctionE'
@@ -154,7 +156,7 @@ foretell() { # <work>
   "$HERE/llvm_pgo.sh" foretell "$1" second
   echo "the first one: $(ninja -C "$(first_of "$1")" -n stage2-configure | tail -1)"
   # What relink and keep count on.
-  for file in "${LIBRARIES[@]}"; do
+  for file in "${LINKED[@]}"; do
     ninja -C "$1/second" -t commands -s "$file" | tail -1 | grep -oE -- "-fuse-ld=gold|-o $file "
   done
   ninja -C "$1/second" -n "${CALLERS[@]}" | tail -1
@@ -223,11 +225,12 @@ against() { # <work> <directory>
 }
 
 relink() { # <work> <directory>
-  local second file command
+  local second file index command
   second=$(second_of "$1")
   packages_of_apt_llvm_org install lld-20 > /dev/null
   mkdir -p "$2/lib" "$2/bin" "$2/facts"
-  for file in "${LIBRARIES[@]}"; do
+  for index in 0 1; do
+    file=${LINKED[index]}
     command=$(ninja -C "$second" -t commands -s "$file" | tail -1)
     [[ "$command" == *-fuse-ld=gold* ]]
     command=${command//-fuse-ld=gold/--ld-path=/usr/bin/ld.lld-20}
@@ -235,7 +238,7 @@ relink() { # <work> <directory>
     grep -qF "$1/by-lld.so" "$1/facts/link.sh"
     (cd "$second" && LD_LIBRARY_PATH="$(first_of "$1")/lib" \
       measured "$1" "link-by-lld-$(basename "$file")" bash "$1/facts/link.sh")
-    stripped "$1/by-lld.so" "$2/$file"
+    stripped "$1/by-lld.so" "$2/${LIBRARIES[index]}"
   done
   stripped "$(readlink -f "$second/bin/clang-20")" "$2/bin/clang-20"
 }
