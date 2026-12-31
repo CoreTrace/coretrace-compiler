@@ -110,7 +110,7 @@ rehearse() { # <work>
   done
   # The last command of the target is the configuration itself.
   mkdir -p "$(second_of "$1")" "$first/tools/clang/stage2-stamps"
-  ninja -C "$first" -t commands stage2-configure | grep -F 'stage2-bins && ' | tail -1 \
+  ninja -C "$first" -t commands stage2-configure | grep -E 'stage2-bins"? && ' | tail -1 \
     > "$1/facts/configure-second.sh"
   measured "$1" configure-second bash "$1/facts/configure-second.sh"
   cp "$(second_of "$1")/CMakeCache.txt" "$1/facts/cache-recipe.txt"
