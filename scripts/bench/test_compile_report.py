@@ -145,6 +145,24 @@ class Problems(unittest.TestCase):
         self.results["runs"].append(copy.deepcopy(self.results["runs"][5]))
         self.check("lua, project, 1 thread(s), repetition 2, head: given more than once")
 
+    def test_a_run_that_the_command_never_makes(self):
+        for change, name in (
+                ({"repetition": 6}, "lua, project, 1 thread(s), repetition 7, head"),
+                ({"repetition": -1}, "lua, project, 1 thread(s), repetition 0, head"),
+                ({"side": "other"}, "lua, project, 1 thread(s), repetition 2, other"),
+                ({"threads": 8}, "lua, project, 8 thread(s), repetition 2, head"),
+                ({"corpus": "zlib"}, "zlib, project, 1 thread(s), repetition 2, head")):
+            with self.subTest(change):
+                self.results = whole_results()
+                self.results["runs"].append({**self.results["runs"][5], **change})
+                self.check(f"{name}: not a run of this command")
+                self.assertIn(f"> - {name}: not a run", compile_report.markdown(self.results))
+
+    def test_a_run_of_another_repetition_does_not_stand_for_the_one_that_is_missing(self):
+        self.results["runs"][5]["repetition"] = 6
+        self.check("lua, project, 1 thread(s), repetition 7, head: not a run of this command",
+                   "lua, project, 1 thread(s): 1 of 18 runs are missing")
+
     def test_a_crash(self):
         run = self.results["runs"][5]
         for key in ("seconds", "cpu", "peak_kib", "sources"):

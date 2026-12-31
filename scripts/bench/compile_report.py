@@ -79,21 +79,25 @@ def pairs(results):
                               results["configurations"]))
 
 
-def identified(entries, names):
-    """The entries by the values of these names, the first of those that share them; and these
-    values again for each copy, which stands for no entry of its own."""
-    kept, copies = {}, []
+def identified(entries, names, expected):
+    """The expected entries by the values of these names, the first of those that share them; and
+    these values for each other entry, a copy or one that is not expected: it stands for nothing."""
+    kept, others = {}, []
     for entry in entries:
         key = tuple(entry[name] for name in names)
-        if key in kept:
-            copies.append(key)
-        else:
+        if key in expected and key not in kept:
             kept[key] = entry
-    return kept, copies
+        else:
+            others.append(key)
+    return kept, others
 
 
 def runs_of(results):
-    return identified(results["runs"], ("corpus", "options", "threads", "repetition", "side"))
+    """The runs of the command, each once, and the names of what else the results hold."""
+    expected = {(*configuration, repetition, side) for configuration in results["configurations"]
+                for repetition in range(results["repetitions"]) for side in SIDES}
+    return identified(results["runs"], ("corpus", "options", "threads", "repetition", "side"),
+                      expected)
 
 
 def first_line(text):
@@ -107,9 +111,10 @@ def problems(results):
     found, given = {}, {}
     if results.get("stopped"):
         found[f"the runs stopped: {results['stopped']}"] = True
-    every_run, copies = runs_of(results)
-    for key in copies:
-        found[f"{run_name(*key)}: given more than once"] = True
+    every_run, others = runs_of(results)
+    for key in others:
+        found[f"{run_name(*key)}: " + ("given more than once" if key in every_run else
+                                       "not a run of this command")] = True
     for configuration in results["configurations"]:
         corpus, options, threads = configuration
         units = results["corpora"][corpus]["units"]
