@@ -460,6 +460,18 @@ class Output(unittest.TestCase):
         self.assertIn("| lua | project | 2 | 1 | 0 | 0 | 1 | 1 |", report)
         self.assertIn("`b.c`, lua, project: other diagnostics", report)
 
+    def test_a_comparison_counts_once_and_only_for_its_own_source(self):
+        copied, more, stranger, foreign = (whole_results() for _ in range(4))
+        copied["outputs"][0] = copy.deepcopy(copied["outputs"][1])
+        more["outputs"].append(copy.deepcopy(more["outputs"][1]))
+        stranger["outputs"].append({**stranger["outputs"][1], "file": "/other/b.c"})
+        foreign["outputs"].append({**foreign["outputs"][1], "corpus": "zlib"})
+        self.assertIn("**Output:** 1 of 2 compilations give the same bitcode, and 1 the same "
+                      "diagnostics; 1 not compared.", compile_report.markdown(copied))
+        for results in (more, stranger, foreign):
+            self.assertIn("**Output:** 2 of 2 compilations give the same bitcode, and 2 the same "
+                          "diagnostics.", compile_report.markdown(results))
+
     def test_a_module_encoded_otherwise_has_no_line_to_show(self):
         results = whole_results()
         results["outputs"][0].update(kind="other")

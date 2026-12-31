@@ -333,7 +333,7 @@ def output(results):
     for corpus, options in pairs(results):
         every = len(results["corpora"][corpus]["units"])
         counts[corpus, options] = [every, 0, 0, 0, every, 0]  # The columns of the table.
-    for entry in results["outputs"]:
+    for entry in comparisons_of(results)[0].values():
         key, kind = (entry["corpus"], entry["options"]), entry["kind"]
         agreed = (*key, entry["file"]) not in changed
         more = [0, kind == "same", kind == "debug", kind == "other", -1, agreed]
