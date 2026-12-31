@@ -209,6 +209,29 @@ class Problems(unittest.TestCase):
         del self.results["outputs"][0]
         self.check("lua, project: 1 of 2 sources were not compared")
 
+    def test_a_comparison_given_twice_does_not_stand_for_the_one_that_is_missing(self):
+        self.results["outputs"][0] = copy.deepcopy(self.results["outputs"][1])
+        self.check("lua, project: /lua/b.c is compared more than once",
+                   "lua, project: 1 of 2 sources were not compared")
+
+    def test_a_comparison_given_twice_is_one_too_many_even_when_none_is_missing(self):
+        self.results["outputs"].append(copy.deepcopy(self.results["outputs"][1]))
+        self.check("lua, project: /lua/b.c is compared more than once")
+
+    def test_a_comparison_of_what_is_not_compiled(self):
+        for change, name in (({"file": "/other/b.c"}, "lua, project: /other/b.c"),
+                             ({"options": "optnone"}, "lua, optnone: /lua/b.c"),
+                             ({"corpus": "zlib"}, "zlib, project: /lua/b.c")):
+            with self.subTest(change):
+                self.results = whole_results()
+                self.results["outputs"].append({**self.results["outputs"][1], **change})
+                self.check(f"{name} is compared and is no source of this command")
+
+    def test_a_comparison_of_another_file_of_that_name_does_not_stand_for_the_one_missing(self):
+        self.results["outputs"][1]["file"] = "/other/b.c"
+        self.check("lua, project: /other/b.c is compared and is no source of this command",
+                   "lua, project: 1 of 2 sources were not compared")
+
     def test_what_stopped_the_runs_comes_first(self):
         self.results["stopped"] = "No space left on device"
         del self.results["runs"][10:]

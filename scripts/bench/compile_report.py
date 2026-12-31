@@ -101,6 +101,13 @@ def runs_of(results):
                       expected)
 
 
+def comparisons_of(results):
+    """The comparison of each source, once, and the names of what else the results hold."""
+    expected = {(corpus, options, unit["file"]) for corpus, options in pairs(results)
+                for unit in results["corpora"][corpus]["units"]}
+    return identified(results["outputs"], ("corpus", "options", "file"), expected)
+
+
 def is_measure(value):
     """Whether a value can be the time or the memory that a compilation took: more than nothing."""
     return type(value) in (int, float) and math.isfinite(value) and value > 0
@@ -154,10 +161,14 @@ def problems(results):
                 for kind in ("bitcode", "diagnostics"):
                     given.setdefault((corpus, options, revision, file, kind),
                                      set()).add(source[kind])
+    comparisons, others = comparisons_of(results)
+    for corpus, options, file in others:
+        found[f"{corpus}, {options}: {file} is compared " + (
+            "more than once" if (corpus, options, file) in comparisons else
+            "and is no source of this command")] = True
     for corpus, options in pairs(results):
         count = len(results["corpora"][corpus]["units"])
-        compared = sum([entry["corpus"], entry["options"]] == [corpus, options]
-                       for entry in results["outputs"])
+        compared = sum(key[:2] == (corpus, options) for key in comparisons)
         if compared < count and any(run["corpus"] == corpus for run in results["runs"]):
             found[f"{corpus}, {options}: {count - compared} of {count} sources were not "
                   "compared"] = True
