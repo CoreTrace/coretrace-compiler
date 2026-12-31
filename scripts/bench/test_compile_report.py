@@ -184,7 +184,7 @@ class Problems(unittest.TestCase):
                         self.results = whole_results()
                         self.results["runs"][index][metric] = value
                         self.check(f"lua, project, 1 thread(s), repetition 1, {side}: {metric} "
-                                   f"is {value}, not a positive number")
+                                   f"is {value!r}, not a positive number")
 
     def test_a_measure_that_is_missing(self):
         for metric in ("seconds", "cpu", "peak_kib"):
@@ -571,7 +571,7 @@ class Conditions(unittest.TestCase):
                 report = compile_report.markdown(results)
                 self.assertIn("| base | Time (s) | 1.00 - 1.02 1.03 1.04 1.05 |", report)
                 self.assertIn("> - lua, project, 1 thread(s), repetition 2, base: seconds is "
-                              f"{value}, not a positive number", report)
+                              f"{value!r}, not a positive number", report)
                 self.assertIn("0 improved, 0 regressed, 0 stable, 3 unclear", report)
 
     def test_the_results_read_again_give_the_same_report(self):

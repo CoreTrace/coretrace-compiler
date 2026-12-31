@@ -175,7 +175,7 @@ def problems(results):
                 if metric not in run:
                     found[f"{name}: {metric} is missing"] = True
                 elif not is_measure(run[metric]):
-                    found[f"{name}: {metric} is {run[metric]}, not a positive number"] = True
+                    found[f"{name}: {metric} is {run[metric]!r}, not a positive number"] = True
             if len(run["sources"]) != len(units):
                 found[f"{name}: {len(run['sources'])} of {len(units)} sources"] = True
             revision = run["side"].split()[0]
