@@ -585,6 +585,21 @@ class Command(TemporaryDirectory):
                 self.run_command("--repetitions", count)
             self.assertIn("a multiple of 3", error.getvalue())
 
+    def test_a_variable_of_cmake_that_the_comparison_sets_is_refused(self):
+        for given in (["-DCORETRACE_COMPILER_DIR=/other"], ["-DCMAKE_BUILD_TYPE:STRING=Debug"],
+                      ["-D", "CMAKE_BUILD_TYPE=Debug"], ["-DX=1", "-DCMAKE_BUILD_TYPE=Debug"],
+                      ["-DCMAKE_EXPORT_COMPILE_COMMANDS=OFF"]):
+            with self.subTest(given), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()) as error:
+                self.run_command("--quick", *("--cmake=" + argument for argument in given))
+            name = given[-1].removeprefix("-D").replace(":", "=").split("=")[0]
+            self.assertIn(f"--cmake cannot set {name}: the comparison does", error.getvalue())
+            self.assertFalse(self.out.exists())
+
+    def test_a_variable_of_cmake_that_only_looks_like_one_of_them_is_taken(self):
+        self.assertEqual(self.run_command("--quick", "--cmake=-DCMAKE_BUILD_TYPE_X=1",
+                                          "--cmake=-DX=CMAKE_BUILD_TYPE=1")[0], 0)
+
     def test_a_report_without_results_says_so(self):
         with self.assertRaisesRegex(SystemExit, "no results in"):
             self.command("report")

@@ -44,6 +44,9 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 # itself with --ct-optnone. Each set follows the options of the project.
 OPTIONS = {"project": [],
            "optnone": ["-O0", "-g", "-fno-discard-value-names", "--ct-optnone"]}
+# The variables of CMake that the comparison sets, and that --cmake cannot.
+RESERVED = re.compile(r"(?:^|\s)-D\s*(CORETRACE_COMPILER_DIR|CMAKE_BUILD_TYPE|"
+                      r"CMAKE_EXPORT_COMPILE_COMMANDS)[:=]")
 
 
 def logged(log, failure, *commands):
@@ -419,6 +422,8 @@ def main(arguments):
         return report_command(out)
     if options.repetitions < 1 or options.repetitions % len(SIDES):
         parser.error("--repetitions takes a multiple of 3, for the turns to be even")
+    if reserved := RESERVED.search(" ".join(options.cmake)):
+        parser.error(f"--cmake cannot set {reserved[1]}: the comparison does")
     return run_command(options, out, shlex.join(["compile_time.py", *arguments]))
 
 
