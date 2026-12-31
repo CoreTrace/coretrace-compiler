@@ -108,6 +108,9 @@ rehearse() { # <work>
   for program in /usr/lib/llvm-20/bin/*; do
     ln -sf "$program" "$first/bin/"
   done
+  # LLVM asks for -no-canonical-prefixes: its headers are looked for beside that name of clang.
+  mkdir -p "$first/lib/clang"
+  ln -sfn "$(readlink -f /usr/lib/llvm-20/lib/clang/20)" "$first/lib/clang/20"
   # The last command of the target is the configuration itself.
   mkdir -p "$(second_of "$1")" "$first/tools/clang/stage2-stamps"
   ninja -C "$first" -t commands stage2-configure | grep -E 'stage2-bins"? && ' | tail -1 \
