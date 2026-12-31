@@ -246,9 +246,11 @@ class Build(TemporaryDirectory):
 
     def built_from(self, sources, *cmake):
         """The name of the revision that the program holds, once built with these arguments."""
-        program, _ = compile_time.build(
+        program, toolchain = compile_time.build(
             sources, self.root / "build", self.root / "log", 2,
             [f"-DLLVM_DIR={self.root}/llvm", f"-DClang_DIR={self.root}/clang", *cmake])
+        # Where its sources are is no difference between the toolchains of two revisions.
+        self.assertNotIn(str(sources), toolchain.values())
         return compile_time.measure(program, units("a.c"), "project", 1,
                                     self.root / "run")["sources"][0]["diagnostics"]
 
