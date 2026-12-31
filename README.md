@@ -56,9 +56,10 @@ python3 scripts/bench/compile_time.py report --out /tmp/releases
 ```
 
 `--cmake=-DLLVM_DIR=...` and `--cmake=-DClang_DIR=...` choose the LLVM, the same one for both
-revisions. `report.md` calls each measure improved, regressed, stable or unclear and gives the
-rules; `results.json` holds every run. The command fails when the results are not whole, never
-because a revision is slower or gives something else.
+revisions; the sources and the build type cannot be set. `report.md` calls each measure improved,
+regressed, stable or unclear and gives the rules; `results.json` holds every run. The command
+fails when the results are not whole, such as a run or a comparison that is missing, given twice
+or not valid, never because a revision is slower or gives something else.
 
 Quick build:
 
