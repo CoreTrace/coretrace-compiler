@@ -128,7 +128,7 @@ def problems(results):
             if "sources" not in run:
                 found[f"{name}: exited with {run['exit']}: {first_line(run['error'])}"] = True
                 continue
-            if len(run["sources"]) < len(units):
+            if len(run["sources"]) != len(units):
                 found[f"{name}: {len(run['sources'])} of {len(units)} sources"] = True
             revision = run["side"].split()[0]
             for unit, source in zip(units, run["sources"]):

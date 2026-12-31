@@ -197,6 +197,10 @@ class Problems(unittest.TestCase):
         del self.results["runs"][0]["sources"][1]
         self.check("lua, project, 1 thread(s), repetition 1, base: 1 of 2 sources")
 
+    def test_a_run_with_more_sources_than_its_corpus(self):
+        self.results["runs"][0]["sources"].append(self.results["runs"][0]["sources"][1])
+        self.check("lua, project, 1 thread(s), repetition 1, base: 3 of 2 sources")
+
     def test_a_revision_that_gives_two_modules_for_a_source(self):
         self.results["runs"][1]["sources"][0]["bitcode"] = "other"
         self.check("lua, project: the base gives 2 different bitcodes for a.c")
