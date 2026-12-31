@@ -130,6 +130,9 @@ rehearse() { # <work>
   mkdir -p "$first/lib/clang"
   ln -s "$(readlink -f /usr/lib/llvm-20/lib/clang/20)" "$first/lib/clang/20"
   "$first/bin/clang" -no-canonical-prefixes -fsyntax-only -include stddef.h -x c /dev/null
+  # What building the first one would have been.
+  ninja -C "$first" -n stage2-configure > "$1/facts/steps-first.txt"
+  tail -1 "$1/facts/steps-first.txt"
   # The last command of the target is the configuration itself.
   mkdir -p "$(second_of "$1")" "$first/tools/clang/stage2-stamps"
   ninja -C "$first" -t commands stage2-configure | grep -E 'stage2-bins"? && ' | tail -1 \
@@ -168,7 +171,6 @@ foretell() { # <work>
   local file
   ln -sfn "$(second_of "$1")" "$1/second"
   "$HERE/llvm_pgo.sh" foretell "$1" second
-  echo "the first one: $(ninja -C "$(first_of "$1")" -n stage2-configure | tail -1)"
   # What relink and keep count on.
   for file in "${LINKED[@]}"; do
     ninja -C "$1/second" -t commands -s "$file" | tail -1 | grep -oE -- "-fuse-ld=gold|-o $file "
