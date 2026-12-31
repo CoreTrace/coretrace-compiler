@@ -29,7 +29,8 @@
 #                                               everywhere, without theirs: build and package again
 #   llvm_recipe.sh testers <work> <directory>   c-index-test and its libclang, of the same build
 #
-# Only these files are built, of all that the recipe makes: the whole of it takes ten hours.
+# Only these files are built, of all that the recipe makes, and what they need: the whole of it
+# takes ten hours.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -95,12 +96,24 @@ recipe_configures() { # <work>
     debian/rules stamps/configure)
 }
 
+configure_as_the_recipe() { # <work>
+  local first
+  first=$(first_of "$1")
+  mkdir -p "$(second_of "$1")" "$first/tools/clang/stage2-stamps"
+  # The last command of its target is the configuration itself.
+  ninja -C "$first" -t commands stage2-configure | grep -E 'stage2-bins"? && ' | tail -1 \
+    > "$1/facts/configure-second.sh"
+  measured "$1" configure-second bash "$1/facts/configure-second.sh"
+  cp "$(second_of "$1")/CMakeCache.txt" "$1/facts/cache-recipe.txt"
+}
+
 first() { # <work>
   recipe_configures "$1"
-  # Everything that the second one needs, then its configuration.
-  # GCC takes more memory than clang: no more of them than there are processors.
-  measured "$1" build-first ninja -j "$(nproc)" -C "$(first_of "$1")" stage2-configure
-  cp "$(second_of "$1")/CMakeCache.txt" "$1/facts/cache-recipe.txt"
+  # The recipe also builds here a Fortran compiler and, with it, the runtimes. Nothing that is
+  # packaged comes from them, and the former takes more memory than the machine has: 6 GB for one
+  # file. What `unchanged` gives, against the packages, tells that they are not missed.
+  measured "$1" build-first ninja -j "$(nproc)" -C "$(first_of "$1")" clang
+  configure_as_the_recipe "$1"
 }
 
 # What the second one takes from the first, in a file, for another machine: all but its objects and
@@ -130,15 +143,7 @@ rehearse() { # <work>
   mkdir -p "$first/lib/clang"
   ln -s "$(readlink -f /usr/lib/llvm-20/lib/clang/20)" "$first/lib/clang/20"
   "$first/bin/clang" -no-canonical-prefixes -fsyntax-only -include stddef.h -x c /dev/null
-  # What building the first one would have been.
-  ninja -C "$first" -n stage2-configure > "$1/facts/steps-first.txt"
-  tail -1 "$1/facts/steps-first.txt"
-  # The last command of the target is the configuration itself.
-  mkdir -p "$(second_of "$1")" "$first/tools/clang/stage2-stamps"
-  ninja -C "$first" -t commands stage2-configure | grep -E 'stage2-bins"? && ' | tail -1 \
-    > "$1/facts/configure-second.sh"
-  measured "$1" configure-second bash "$1/facts/configure-second.sh"
-  cp "$(second_of "$1")/CMakeCache.txt" "$1/facts/cache-recipe.txt"
+  configure_as_the_recipe "$1"
 }
 
 options_of() { grep -E '^[^#/][^=]*=' "$1" | grep -v ':INTERNAL=' | sort; } # <cache>
