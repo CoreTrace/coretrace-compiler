@@ -108,6 +108,19 @@ def comparisons_of(results):
     return identified(results["outputs"], ("corpus", "options", "file"), expected)
 
 
+def given(results, kind):
+    """The bitcode or the diagnostics that each revision gives for each source, by corpus, options
+    and file: every different value, in the order of the runs. More than one is a problem."""
+    found = {}
+    for (corpus, options, _, _, side), run in runs_of(results)[0].items():
+        for unit, source in zip(results["corpora"][corpus]["units"], run.get("sources", [])):
+            values = found.setdefault((corpus, options, unit["file"]), {}).setdefault(
+                side.split()[0], [])
+            if source[kind] not in values:
+                values.append(source[kind])
+    return found
+
+
 def is_measure(value):
     """Whether a value can be the time or the memory that a compilation took: more than nothing."""
     return type(value) in (int, float) and math.isfinite(value) and value > 0
@@ -121,7 +134,7 @@ def problems(results):
     """Why the results are not whole. A slower revision, or one that gives other modules or
     diagnostics, is none of these."""
     # In order and once each: a source that fails does so in every repetition.
-    found, given = {}, {}
+    found = {}
     if results.get("stopped"):
         found[f"the runs stopped: {results['stopped']}"] = True
     every_run, others = runs_of(results)
@@ -158,9 +171,6 @@ def problems(results):
                 elif source["bitcode"] is None:
                     found[f"{corpus}, {options}: {file} compiles with the {revision} and gives "
                           "no bitcode"] = True
-                for kind in ("bitcode", "diagnostics"):
-                    given.setdefault((corpus, options, revision, file, kind),
-                                     set()).add(source[kind])
     comparisons, others = comparisons_of(results)
     for corpus, options, file in others:
         found[f"{corpus}, {options}: {file} is compared " + (
@@ -172,10 +182,12 @@ def problems(results):
         if compared < count and any(run["corpus"] == corpus for run in results["runs"]):
             found[f"{corpus}, {options}: {count - compared} of {count} sources were not "
                   "compared"] = True
-    for (corpus, options, revision, file, kind), values in given.items():
-        if len(values) > 1:
-            found[f"{corpus}, {options}: the {revision} gives {len(values)} different "
-                  f"{kind.rstrip('s')}s for {file}"] = True
+    for kind in ("bitcode", "diagnostics"):
+        for (corpus, options, file), revisions in given(results, kind).items():
+            for revision, values in revisions.items():
+                if len(values) > 1:
+                    found[f"{corpus}, {options}: the {revision} gives {len(values)} different "
+                          f"{kind.rstrip('s')}s for {Path(file).name}"] = True
     base, head = results["toolchain"]["base"], results["toolchain"]["head"]
     for key in base:
         if base[key] != head[key]:
@@ -246,26 +258,15 @@ def compare_modules(tools, base, head):
     return {"kind": "debug" if whole else "other", "first": whole}
 
 
-def diagnostics_given(results):
-    """The diagnostics of each source, by corpus, options and file, then by side. Each revision
-    gives the same ones in all its runs, or the results are not whole."""
-    given = {}
-    for run in runs_of(results)[0].values():
-        units = results["corpora"][run["corpus"]]["units"]
-        for unit, source in zip(units, run.get("sources", [])):
-            by_side = given.setdefault((run["corpus"], run["options"], unit["file"]), {})
-            by_side.setdefault(run["side"], source["diagnostics"])
-    return given
-
-
 def compare_diagnostics(results):
     """The sources whose diagnostics differ, with the lines that only one revision gives."""
     found = []
-    for (corpus, options, file), texts in diagnostics_given(results).items():
-        if "base" in texts and "head" in texts and texts["base"] != texts["head"]:
+    for (corpus, options, file), texts in given(results, "diagnostics").items():
+        if len(texts) == 2 and texts["base"][0] != texts["head"][0]:
             # The first two lines name the texts.
-            lines = list(difflib.unified_diff(texts["base"].splitlines(),
-                                              texts["head"].splitlines(), n=0, lineterm=""))[2:]
+            lines = list(difflib.unified_diff(texts["base"][0].splitlines(),
+                                              texts["head"][0].splitlines(), n=0,
+                                              lineterm=""))[2:]
             found.append({"corpus": corpus, "options": options, "file": file,
                           "lines": [line for line in lines if not line.startswith("@@")] or
                                    ["the same lines, ended otherwise"]})
@@ -347,7 +348,8 @@ def output(results):
         listed += difference(entry, "other diagnostics", entry["lines"])
     every, same, _, _, left, agreed = map(sum, zip(*counts.values()))
     # Sources that give no diagnostic show little of what a revision changes in them.
-    telling = sum(any(texts.values()) for texts in diagnostics_given(results).values())
+    telling = sum(any(map(any, texts.values()))
+                  for texts in given(results, "diagnostics").values())
     summary = (f"**Output:** {same} of {every} compilations give the same bitcode, and {agreed} "
                f"the same diagnostics{f'; {left} not compared' if left else ''}. "
                f"Compilations with diagnostics: {telling}.")

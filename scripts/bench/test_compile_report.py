@@ -250,6 +250,11 @@ class Problems(unittest.TestCase):
         self.results["runs"][1]["sources"][0]["bitcode"] = "other"
         self.check("lua, project: the base gives 2 different bitcodes for a.c")
 
+    def test_two_sources_of_the_same_name_in_two_directories_are_two_sources(self):
+        for entries in (self.results["corpora"]["lua"]["units"], self.results["outputs"]):
+            entries[1]["file"] = "/lua/other/a.c"
+        self.check()
+
     def test_a_revision_whose_diagnostics_change_from_run_to_run(self):
         self.results["runs"][5]["sources"][0]["diagnostics"] = "a warning"
         self.check("lua, project: the head gives 2 different diagnostics for a.c")
