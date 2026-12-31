@@ -12,6 +12,17 @@ From v0.8.0 on, each release also has detailed notes on the
 [releases page](https://github.com/CoreTrace/coretrace-compiler/releases), citing every
 pull request.
 
+## Unreleased
+
+### Tests and CI
+
+- `scripts/bench/compile_time.py` compares two revisions of compilerlib outside instrumentation:
+  the time, the CPU time and the peak memory it takes to compile Lua, SQLite and half of Catch2,
+  the bitcode and the diagnostics. It measures the base twice in each repetition, so that its
+  report tells a change from the noise of the machine. The Benchmarks workflow runs it on demand,
+  with its suite `compile-time`; a pull request that changes the benchmarks runs its tests and
+  its quick mode (#276).
+
 ## v0.14.0 (2026-12-16)
 
 compilerlib follows Clang's driver in every mode. A compilation to memory, to a module or with
