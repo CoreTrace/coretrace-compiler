@@ -14,6 +14,8 @@ MARGIN = 2.0
 # What each repetition runs. The base against itself gives the noise of the machine.
 SIDES = ("base", "base again", "head")
 METRICS = {"seconds": "Time", "cpu": "CPU time", "peak_kib": "Peak memory"}
+# What compare_modules tells of two modules, and whether it is the same bytes.
+KINDS = {"same": True, "debug": False, "other": False}
 
 
 # ---- Statistics ---------------------------------------------------------------------------------
@@ -121,6 +123,20 @@ def given(results, kind):
     return found
 
 
+def confirmed(results):
+    """The comparisons that the digests of the runs confirm, by corpus, options and file, and the
+    names of those that they contradict. Without a digest of both revisions, it is neither."""
+    kept, contradicted, bitcodes = {}, [], given(results, "bitcode")
+    for key, entry in comparisons_of(results)[0].items():
+        base, head = (bitcodes.get(key, {}).get(side, [None])[0] for side in ("base", "head"))
+        if base and head:
+            if KINDS.get(entry["kind"]) == (base == head):
+                kept[key] = entry
+            else:
+                contradicted.append(key)
+    return kept, contradicted
+
+
 def is_measure(value):
     """Whether a value can be the time or the memory that a compilation took: more than nothing."""
     return type(value) in (int, float) and math.isfinite(value) and value > 0
@@ -182,6 +198,10 @@ def problems(results):
         if compared < count and any(run["corpus"] == corpus for run in results["runs"]):
             found[f"{corpus}, {options}: {count - compared} of {count} sources were not "
                   "compared"] = True
+    for corpus, options, file in confirmed(results)[1]:
+        kind = comparisons[corpus, options, file]["kind"]
+        found[f"{corpus}, {options}: {file} is compared as {kind}, against the digests of its "
+              "bitcodes"] = True
     for kind in ("bitcode", "diagnostics"):
         for (corpus, options, file), revisions in given(results, kind).items():
             for revision, values in revisions.items():
@@ -334,7 +354,7 @@ def output(results):
     for corpus, options in pairs(results):
         every = len(results["corpora"][corpus]["units"])
         counts[corpus, options] = [every, 0, 0, 0, every, 0]  # The columns of the table.
-    for entry in comparisons_of(results)[0].values():
+    for entry in confirmed(results)[0].values():
         key, kind = (entry["corpus"], entry["options"]), entry["kind"]
         agreed = (*key, entry["file"]) not in changed
         more = [0, kind == "same", kind == "debug", kind == "other", -1, agreed]

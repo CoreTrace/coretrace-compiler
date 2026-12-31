@@ -232,6 +232,29 @@ class Problems(unittest.TestCase):
         self.check("lua, project: /other/b.c is compared and is no source of this command",
                    "lua, project: 1 of 2 sources were not compared")
 
+    def give(self, bitcode):
+        """The head gives this bitcode for a.c in all its runs."""
+        for run in self.results["runs"]:
+            if run["side"] == "head":
+                run["sources"][0]["bitcode"] = bitcode
+
+    def test_a_comparison_that_the_digests_of_the_runs_contradict(self):
+        for bitcode, kind in (("other", "same"), ("a", "debug"), ("a", "other"), ("a", "alike"),
+                              ("other", "alike")):
+            with self.subTest(bitcode=bitcode, kind=kind):
+                self.results = whole_results()
+                self.give(bitcode)
+                self.results["outputs"][0]["kind"] = kind
+                self.check(f"lua, project: /lua/a.c is compared as {kind}, against the digests of "
+                           "its bitcodes")
+
+    def test_a_comparison_that_the_digests_of_the_runs_confirm(self):
+        for bitcode, kind in (("a", "same"), ("other", "debug"), ("other", "other")):
+            with self.subTest(bitcode=bitcode, kind=kind):
+                self.give(bitcode)
+                self.results["outputs"][0]["kind"] = kind
+                self.check()
+
     def test_what_stopped_the_runs_comes_first(self):
         self.results["stopped"] = "No space left on device"
         del self.results["runs"][10:]
@@ -476,6 +499,17 @@ class Output(unittest.TestCase):
         for results in (more, stranger, foreign):
             self.assertIn("**Output:** 2 of 2 compilations give the same bitcode, and 2 the same "
                           "diagnostics.", compile_report.markdown(results))
+
+    def test_a_comparison_counts_only_when_the_digests_of_the_runs_confirm_it(self):
+        results = whole_results()
+        for run in results["runs"]:
+            if run["side"] == "head":
+                run["sources"][0]["bitcode"] = "other"
+        report = compile_report.markdown(results)
+        self.assertIn("**Output:** 1 of 2 compilations give the same bitcode, and 1 the same "
+                      "diagnostics; 1 not compared.", report)
+        self.assertIn("> - lua, project: /lua/a.c is compared as same, against the digests",
+                      report)
 
     def test_a_module_encoded_otherwise_has_no_line_to_show(self):
         results = whole_results()
