@@ -15,7 +15,9 @@
 #   llvm_recipe.sh sources <work>               its source package
 #   llvm_recipe.sh first <work>                 its configuration, and the clang that it builds
 #                                               first, with GCC: this one compiles the second
+#   llvm_recipe.sh rehearse <work>              in its place, for a trial: the clang of the packages
 #   llvm_recipe.sh configure <work> unchanged|profile [<profile>]
+#   llvm_recipe.sh foretell <work>              one object in 30, for the time of all of them
 #   llvm_recipe.sh build <work>                 of the second one, clang and the shared libraries
 #   llvm_recipe.sh package <work> <directory>   what was built, stripped, and what it cost
 #   llvm_recipe.sh against <work> <directory>   the package against the files of apt.llvm.org's
@@ -82,6 +84,23 @@ first() { # <work>
   cp "$(second_of "$1")/CMakeCache.txt" "$1/facts/cache-recipe.txt"
 }
 
+rehearse() { # <work>
+  local first program
+  recipe_configures "$1"
+  packages_of_apt_llvm_org install clang-20 llvm-20 > /dev/null
+  first=$(first_of "$1")
+  mkdir -p "$first/bin"
+  for program in /usr/lib/llvm-20/bin/*; do
+    ln -sf "$program" "$first/bin/"
+  done
+  # The last command of the target is the configuration itself.
+  mkdir -p "$(second_of "$1")" "$first/tools/clang/stage2-stamps"
+  ninja -C "$first" -t commands stage2-configure | grep -F 'stage2-bins && ' | tail -1 \
+    > "$1/facts/configure-second.sh"
+  measured "$1" configure-second bash "$1/facts/configure-second.sh"
+  cp "$(second_of "$1")/CMakeCache.txt" "$1/facts/cache-recipe.txt"
+}
+
 options_of() { grep -E '^[^#/][^=]*=' "$1" | grep -v ':INTERNAL=' | sort; } # <cache>
 
 configure() { # <work> unchanged|profile [<profile>]
@@ -106,6 +125,18 @@ configure() { # <work> unchanged|profile [<profile>]
   diff <(sed -nE 's/^> ([^:]+):[A-Z]+=/\1=/p' "$facts/options.diff") \
     <([[ "${#expected[@]}" == 0 ]] || printf '%s\n' "${expected[@]}")
   grep -q '^LLVM_USE_LINKER:[A-Z]*=gold$' "$facts/cache-second.txt"
+}
+
+foretell() { # <work>
+  local file
+  ln -sfn "$(second_of "$1")" "$1/second"
+  "$HERE/llvm_pgo.sh" foretell "$1" second
+  echo "the first one: $(ninja -C "$(first_of "$1")" -n stage2-configure | tail -1)"
+  # What relink and keep count on.
+  for file in "${LIBRARIES[@]}"; do
+    ninja -C "$1/second" -t commands -s "$file" | tail -1 | grep -oE -- "-fuse-ld=gold|-o $file "
+  done
+  ninja -C "$1/second" -n "${CALLERS[@]}" | tail -1
 }
 
 build() { # <work>
@@ -173,6 +204,7 @@ against() { # <work> <directory>
 command="${1:?usage: llvm_recipe.sh prepare | <command> <work> ...}"
 shift
 case "$command" in
-  prepare | sources | first | configure | build | package | against) "$command" "$@" ;;
+  prepare | sources | first | rehearse | configure | foretell | build | package | \
+    against) "$command" "$@" ;;
   *) echo "llvm_recipe: unknown command $command" >&2; exit 2 ;;
 esac
