@@ -22,6 +22,12 @@
 #   llvm_recipe.sh package <work> <directory>   what was built, stripped, and what it cost
 #   llvm_recipe.sh against <work> <directory>   the package against the files of apt.llvm.org's
 #
+# Then, on what is built, for what else may change the symbols of the libraries:
+#   llvm_recipe.sh relink <work> <directory>    the same objects, linked by lld
+#   llvm_recipe.sh keep <work>                  the four functions that a profile has inlined
+#                                               everywhere, without theirs: build and package again
+#   llvm_recipe.sh testers <work> <directory>   c-index-test and its libclang, of the same build
+#
 # Only these files are built, of all that the recipe makes: the whole of it takes ten hours.
 set -euo pipefail
 
@@ -30,6 +36,15 @@ PACKAGE='1:20.1.8~++20250804090239+87f0227cb601-1~exp1~20250804210352.139'
 # The archive of Ubuntu when apt.llvm.org built that package.
 SNAPSHOT=https://snapshot.ubuntu.com/ubuntu/20250804T210000Z
 LIBRARIES=(lib/libLLVM.so.20.1 lib/libclang-cpp.so.20.1)
+# The functions of templates that no program can compile for itself, and that a profile has inlined
+# in the one place that calls each: these, then those that call them.
+INLINED='(21SymbolTableListTraitsINS_11InstructionE.*15setSymTabObjectIPNS_8FunctionE'
+INLINED+='|24RedeclarableTemplateDecl21addSpecializationImplI'
+INLINED+='|10BasicBlock9setParentE'
+INLINED+='|(20FunctionTemplateDecl17a|17ClassTemplateDecl17A|15VarTemplateDecl17A)'
+INLINED+='ddSpecializationE)'
+CALLERS=(lib/IR/CMakeFiles/LLVMCore.dir/BasicBlock.cpp.o
+  tools/clang/lib/AST/CMakeFiles/obj.clangAST.dir/DeclTemplate.cpp.o)
 
 measured() { "$HERE/llvm_pgo.sh" measured "$@"; }
 source_of() { (cd "$1"/source/llvm-toolchain-20-*/ && pwd); }
@@ -201,10 +216,52 @@ against() { # <work> <directory>
   cp "$1/facts/against-apt.txt" "$2/facts/"
 }
 
+relink() { # <work> <directory>
+  local second file command
+  second=$(second_of "$1")
+  packages_of_apt_llvm_org install lld-20 > /dev/null
+  mkdir -p "$2/lib" "$2/bin" "$2/facts"
+  for file in "${LIBRARIES[@]}"; do
+    command=$(ninja -C "$second" -t commands -s "$file" | tail -1)
+    [[ "$command" == *-fuse-ld=gold* ]]
+    command=${command//-fuse-ld=gold/--ld-path=/usr/bin/ld.lld-20}
+    echo "${command// -o "$file" / -o "$1/by-lld.so" }" > "$1/facts/link.sh"
+    grep -qF "$1/by-lld.so" "$1/facts/link.sh"
+    (cd "$second" && LD_LIBRARY_PATH="$(first_of "$1")/lib" \
+      measured "$1" "link-by-lld-$(basename "$file")" bash "$1/facts/link.sh")
+    stripped "$1/by-lld.so" "$2/$file"
+  done
+  stripped "$(readlink -f "$second/bin/clang-20")" "$2/bin/clang-20"
+}
+
+keep() { # <work>
+  # With no count of their own, the calls are weighed as they are without a profile. The other
+  # files are left as they are: they hold no code of these functions.
+  packages_of_apt_llvm_org install llvm-20 > /dev/null
+  /usr/lib/llvm-20/bin/llvm-profdata merge --no-function="$INLINED" "$1/llvm.profdata" \
+    -o "$1/kept.profdata" 2>&1 | tee "$1/facts/keep.txt"
+  mv "$1/kept.profdata" "$1/llvm.profdata"
+  (cd "$(second_of "$1")" && rm "${CALLERS[@]}")
+  build "$1"
+}
+
+testers() { # <work> <directory>
+  local second file
+  second=$(second_of "$1")
+  LD_LIBRARY_PATH="$(first_of "$1")/lib" measured "$1" build-testers \
+    ninja -C "$second" libclang c-index-test
+  mkdir -p "$2/bin" "$2/lib" "$2/symbols"
+  stripped "$second/bin/c-index-test" "$2/bin/c-index-test"
+  file=$(readelf -d "$second/bin/c-index-test" | grep -oE 'libclang-20\.so[.0-9]*')
+  stripped "$(readlink -f "$second/lib/$file")" "$2/lib/$file"
+  # What lost_symbols.py reads of modules of bitcode: there are none, every object is machine code.
+  touch "$2"/symbols/{libLLVM,libclang-cpp}.txt
+}
+
 command="${1:?usage: llvm_recipe.sh prepare | <command> <work> ...}"
 shift
 case "$command" in
-  prepare | sources | first | rehearse | configure | foretell | build | package | \
-    against) "$command" "$@" ;;
+  prepare | sources | first | rehearse | configure | foretell | build | package | against | \
+    relink | testers | keep) "$command" "$@" ;;
   *) echo "llvm_recipe: unknown command $command" >&2; exit 2 ;;
 esac
