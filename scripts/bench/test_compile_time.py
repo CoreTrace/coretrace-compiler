@@ -223,6 +223,42 @@ class Build(TemporaryDirectory):
         self.assertIn("GIVEN:UNINITIALIZED=1", (self.root / "build/CMakeCache.txt").read_text())
         self.assertIn("Configuring incomplete", log.read_text())
 
+    def revision(self, name):
+        """A compilerlib that gives its name for diagnostics, and the packages it is built with."""
+        for path, text in {
+                "llvm/LLVMConfig.cmake": 'set(LLVM_PACKAGE_VERSION "1")\n',
+                "clang/ClangConfig.cmake": "",
+                f"{name}/CMakeLists.txt":
+                    "add_library(compilerlib_static STATIC compiler.cpp)\n"
+                    "add_library(cc::compilerlib_static ALIAS compilerlib_static)\n"
+                    "target_include_directories(compilerlib_static PUBLIC include)\n",
+                f"{name}/include/compilerlib/compiler.h":
+                    "#include <string>\n#include <vector>\nnamespace compilerlib\n{\n"
+                    "struct CompileResult { bool success; std::string diagnostics; };\n"
+                    "CompileResult compile(const std::vector<std::string>&);\n}\n",
+                f"{name}/compiler.cpp":
+                    '#include "compilerlib/compiler.h"\ncompilerlib::CompileResult compilerlib::'
+                    f'compile(const std::vector<std::string>&) {{ return {{true, "{name}"}}; }}\n',
+        }.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text)
+        return self.root / name
+
+    def built_from(self, sources, *cmake):
+        """The name of the revision that the program holds, once built with these arguments."""
+        program, _ = compile_time.build(
+            sources, self.root / "build", self.root / "log", 2,
+            [f"-DLLVM_DIR={self.root}/llvm", f"-DClang_DIR={self.root}/clang", *cmake])
+        return compile_time.measure(program, units("a.c"), "project", 1,
+                                    self.root / "run")["sources"][0]["diagnostics"]
+
+    def test_no_argument_of_cmake_replaces_the_sources_of_a_revision(self):
+        one, two = self.revision("one"), self.revision("two")
+        cache = self.root / "cache.cmake"
+        cache.write_text(f'set(CORETRACE_COMPILER_DIR "{two}" CACHE PATH "" FORCE)\n')
+        self.assertEqual(self.built_from(one, "-U", "CORETRACE_*", "-C", str(cache), "-D",
+                                         f"CORETRACE_COMPILER_DIR:PATH={two}"), "one")
+
 
 FAKE = """#!%s
 import json, pathlib, sys

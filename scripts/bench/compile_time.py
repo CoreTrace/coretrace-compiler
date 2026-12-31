@@ -117,8 +117,8 @@ def fetch_catch2(work, cmake=()):
     subprocess.run(["git", "-C", str(sources), "checkout", "-q", "FETCH_HEAD"], check=True)
     # Its sources need a header that CMake writes; none of them is compiled here.
     logged(work / "catch2.log", "cannot configure Catch2",
-           ["cmake", "-S", str(sources), "-B", str(build_directory),
-            "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", *cmake])
+           ["cmake", "-S", str(sources), "-B", str(build_directory), *cmake,
+            "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"])
     # Its sources look alike: half of them leaves the time for more repetitions.
     return {"origin": url, "digest": "commit " + commit,
             "units": half_of(build_directory / "compile_commands.json")}
@@ -208,9 +208,10 @@ def sources_of(name, directory, repository=REPOSITORY):
 
 def build(sources, directory, log, jobs, cmake=()):
     """Builds the measuring program against the sources of a revision, and says with what."""
+    # CMake keeps the last value of a variable: what tells the revisions apart comes last.
     logged(log, f"cannot build {sources}",
-           ["cmake", "-S", str(REPOSITORY / "bench/compile_time"), "-B", str(directory),
-            "-DCMAKE_BUILD_TYPE=Release", f"-DCORETRACE_COMPILER_DIR={sources}", *cmake],
+           ["cmake", "-S", str(REPOSITORY / "bench/compile_time"), "-B", str(directory), *cmake,
+            "-DCMAKE_BUILD_TYPE=Release", f"-DCORETRACE_COMPILER_DIR={sources}"],
            ["cmake", "--build", str(directory), "--target", "compile_all", "--parallel",
             str(jobs)])
     return directory / "compile_all", json.loads((directory / "toolchain.json").read_text())
