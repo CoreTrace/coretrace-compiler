@@ -50,16 +50,20 @@
 # is run as it is (scripts/bench/llvm_recipe.sh), on the system it was made on. Without `llvm_run`,
 # nothing is added: it must give what apt.llvm.org publishes. With the run of a profile, that
 # profile is all that changes, less the few functions that it would inline everywhere, and the job
-# also links the same objects again, for BOLT; `reduced` rehearses it in a few minutes.
+# also links the same objects again, for the suite below; `reduced` rehearses it in a few minutes.
+#
+# On demand with the suite `llvm-bolt`: the libraries of the run `llvm_run` of that suite, which BOLT
+# rewrites in the order that programs run them (scripts/bench/llvm_bolt.sh). It keeps the names of
+# the artifacts, for the campaigns b9. `reduced` does it to apt.llvm.org's own libraries.
 name: Benchmarks
 
 on:
   workflow_dispatch:
     inputs:
       suite:
-        description: 'instrumentation; compilation: compilations outside instrumentation; llvm: its build for them; llvm-recipe: by the recipe of apt.llvm.org'
+        description: 'instrumentation; compilation: compilations outside instrumentation; llvm: its build for them; llvm-recipe: by the recipe of apt.llvm.org; llvm-bolt: the same, rewritten by BOLT'
         type: choice
-        options: [instrumentation, compilation, llvm, llvm-recipe]
+        options: [instrumentation, compilation, llvm, llvm-recipe, llvm-bolt]
         default: instrumentation
       campaigns:
         description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang, b7b-lib, b8a-check, b8a, b8a-docker, b8a-cold, b9-check, b9-upstream, b9-homogeneous, b9-abi, b9, b9-docker, b9-consumers, b9-peak'
@@ -68,11 +72,11 @@ on:
         description: "compilation: repetitions of each measure, 0 for each campaign's own"
         default: '0'
       reduced:
-        description: 'compilation: one repetition on the first 6 sources of each corpus; llvm, llvm-recipe: a forecast'
+        description: 'compilation: one repetition on the first 6 sources of each corpus; llvm, llvm-recipe, llvm-bolt: a forecast'
         type: boolean
         default: false
       llvm_run:
-        description: 'compilation: for b9, the run of a suite llvm whose build is measured; llvm: a run whose profile serves again; llvm-recipe: the run whose profile it adds, none for the recipe as it is'
+        description: 'compilation: for b9, the run of a suite llvm whose build is measured; llvm: a run whose profile serves again; llvm-recipe: the run whose profile it adds, none for the recipe as it is; llvm-bolt: the run of llvm-recipe whose libraries it rewrites'
         default: ''
       llvm_before:
         description: 'compilation: for b9, the run of an earlier build of ours, measured beside it; llvm-recipe: a run whose first clang serves again'
@@ -438,6 +442,85 @@ jobs:
         retention-days: 90
 
     - name: Keep what checks the build
+      if: ${{ !inputs.reduced }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-testers
+        path: /work/testers
+        retention-days: 90
+
+  llvm-bolt:
+    name: LLVM rewritten by BOLT, ${{ inputs.reduced && 'on apt.llvm.org''s libraries' || 'on ours' }}
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'llvm-bolt'
+    runs-on: ubuntu-24.04
+    container: ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install BOLT, and get the sources of LLVM
+      run: |
+        scripts/bench/llvm_bolt.sh prepare > prepare.log 2>&1 || { tail -40 prepare.log; exit 1; }
+        scripts/bench/llvm_pgo.sh sources /work
+        { lscpu | grep -E '^ *(Model name|CPU\(s\)):'; free -m; df -h /work; } |
+          tee /work/facts/machine.txt
+
+    - name: Link the libraries of apt.llvm.org again
+      if: inputs.reduced
+      run: scripts/bench/llvm_bolt.sh stand_in /work/for-bolt
+
+    - name: Get the libraries
+      if: ${{ !inputs.reduced }}
+      uses: actions/download-artifact@v4
+      with:
+        name: llvm-for-bolt
+        path: /work/for-bolt
+        run-id: ${{ inputs.llvm_run }}
+        github-token: ${{ github.token }}
+
+    - name: Count what they run
+      run: |
+        chmod +x /work/for-bolt/bin/clang-20
+        scripts/bench/llvm_bolt.sh count /work /work/for-bolt
+        scripts/bench/llvm_bolt.sh train /work ${{ inputs.reduced && '10' || '1' }}
+
+    - name: Put them in that order
+      run: |
+        scripts/bench/llvm_bolt.sh order /work /work/for-bolt /work/package
+        scripts/bench/llvm_bolt.sh try /work /work/for-bolt /work/package
+
+    - name: Summary
+      if: always()
+      run: |
+        { echo "### LLVM rewritten by BOLT"
+          cat /work/facts/{machine,costs,package}.txt 2>/dev/null | sed 's/^/    /' || true
+        } >> "$GITHUB_STEP_SUMMARY"
+        [[ -d /work/package ]] || { mkdir -p /work/package; cp -r /work/facts /work/package/; }
+
+    - name: Keep the build
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-build-1
+        path: /work/package
+        retention-days: 90
+
+    # The tools of a test come with the build: those of the libraries before BOLT, which change
+    # nothing of what a library exports.
+    - name: Get what checks the build
+      if: ${{ !inputs.reduced }}
+      uses: actions/download-artifact@v4
+      with:
+        name: llvm-testers
+        path: /work/testers
+        run-id: ${{ inputs.llvm_run }}
+        github-token: ${{ github.token }}
+
+    - name: Keep it beside the build
       if: ${{ !inputs.reduced }}
       uses: actions/upload-artifact@v4
       with:
