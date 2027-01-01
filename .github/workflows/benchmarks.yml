@@ -49,9 +49,9 @@
 # On demand with the suite `llvm-recipe`: the same LLVM by the recipe of apt.llvm.org itself, which
 # is run as it is (scripts/bench/llvm_recipe.sh), on the system it was made on. Without `llvm_run`,
 # nothing is added: it must give what apt.llvm.org publishes. With the run of a profile, that
-# profile is all that changes, and the job also links the same objects by lld, then builds again
-# without the profile of the few functions that it inlines everywhere. Each run has one build, which
-# the campaigns b9 measure in their turn; `reduced` rehearses it in a few minutes.
+# profile is all that changes, less the few functions that it would inline everywhere, and the job
+# also links the same objects by lld. The campaigns b9 measure the build of the recipe's
+# linker in their turn; `reduced` rehearses it in a few minutes.
 name: Benchmarks
 
 on:
