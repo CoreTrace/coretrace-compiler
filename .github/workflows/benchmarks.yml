@@ -50,8 +50,7 @@
 # is run as it is (scripts/bench/llvm_recipe.sh), on the system it was made on. Without `llvm_run`,
 # nothing is added: it must give what apt.llvm.org publishes. With the run of a profile, that
 # profile is all that changes, less the few functions that it would inline everywhere, and the job
-# also links the same objects by lld. The campaigns b9 measure the build of the recipe's
-# linker in their turn; `reduced` rehearses it in a few minutes.
+# also links the same objects again, for BOLT; `reduced` rehearses it in a few minutes.
 name: Benchmarks
 
 on:
@@ -75,9 +74,6 @@ on:
       llvm_run:
         description: 'compilation: for b9, the run of a suite llvm whose build is measured; llvm: a run whose profile serves again; llvm-recipe: the run whose profile it adds, none for the recipe as it is'
         default: ''
-      llvm_build:
-        description: 'compilation: for b9, which build of that run is measured: llvm-build-1, or llvm-build-lld for the one that lld links'
-        default: llvm-build-1
       llvm_before:
         description: 'compilation: for b9, the run of an earlier build of ours, measured beside it; llvm-recipe: a run whose first clang serves again'
         default: ''
@@ -426,19 +422,19 @@ jobs:
         path: /work/package
         retention-days: 90
 
-    # From here on, what tells the causes apart, once the build is kept: it takes nothing from it.
-    - name: Link the same objects by lld, and build the tools of a test
+    # From here on, once the build is kept: it takes nothing from it.
+    - name: Link the same objects again for BOLT, and build the tools of a test
       if: ${{ !inputs.reduced }}
       run: |
-        scripts/bench/llvm_recipe.sh relink /work /work/by-lld
+        scripts/bench/llvm_recipe.sh relink /work /work/for-bolt
         scripts/bench/llvm_recipe.sh testers /work /work/testers
 
-    - name: Keep what lld links
+    - name: Keep what BOLT starts from
       if: ${{ !inputs.reduced }}
       uses: actions/upload-artifact@v4
       with:
-        name: llvm-build-lld
-        path: /work/by-lld
+        name: llvm-for-bolt
+        path: /work/for-bolt
         retention-days: 90
 
     - name: Keep what checks the build
@@ -656,7 +652,7 @@ jobs:
       if: startsWith(matrix.campaign, 'b9')
       uses: actions/download-artifact@v4
       with:
-        name: ${{ inputs.llvm_build }}
+        name: llvm-build-1
         path: ${{ env.CORETRACE_LLVM }}
         run-id: ${{ inputs.llvm_run }}
         github-token: ${{ github.token }}
