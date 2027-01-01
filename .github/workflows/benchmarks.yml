@@ -433,6 +433,14 @@ jobs:
         scripts/bench/llvm_recipe.sh relink /work /work/for-bolt
         scripts/bench/llvm_recipe.sh testers /work /work/testers
 
+    - name: Keep the objects, if that failed
+      if: ${{ failure() && !inputs.reduced }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-objects
+        path: /build/source/build-llvm/tools/clang/stage2-bins
+        retention-days: 7
+
     - name: Keep what BOLT starts from
       if: ${{ !inputs.reduced }}
       uses: actions/upload-artifact@v4
