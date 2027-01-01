@@ -24,8 +24,8 @@
 #   llvm_recipe.sh package <work> <directory>   what was built, stripped, and what it cost
 #   llvm_recipe.sh against <work> <directory>   the package against the files of apt.llvm.org's
 #
-# Then, on what is built, for what else may change the symbols of the libraries:
-#   llvm_recipe.sh relink <work> <directory>    the same objects, linked by lld
+# Then, on what is built:
+#   llvm_recipe.sh relink <work> <directory>    the same objects, linked for llvm_bolt.sh
 #   llvm_recipe.sh testers <work> <directory>   c-index-test and its libclang, of the same build
 #
 # Only these files are built, of all that the recipe makes, and what they need: the whole of it
@@ -255,22 +255,28 @@ against() { # <work> <directory>
   cp "$1/facts/against-apt.txt" "$2/facts/"
 }
 
+# The libraries of the package once more, with every address that their code holds (--emit-relocs)
+# and without debug information, whose own addresses would take gigabytes.
 relink() { # <work> <directory>
-  local file index command
-  packages_of_apt_llvm_org install lld-20 > /dev/null
+  local file index command output
   mkdir -p "$2/lib" "$2/bin" "$2/facts"
   for index in 0 1; do
     file=${LINKED[index]}
+    output="$2/${LIBRARIES[index]}"
     command=$(ninja -C "$SECOND" -t commands -s "$file" | tail -1)
-    [[ "$command" == *-fuse-ld=gold* ]]
-    command=${command//-fuse-ld=gold/--ld-path=/usr/bin/ld.lld-20}
-    echo "${command// -o "$file" / -o "$1/by-lld.so" }" > "$1/facts/link.sh"
-    grep -qF "$1/by-lld.so" "$1/facts/link.sh"
+    echo "${command// -o "$file" / -Wl,--emit-relocs,--strip-debug -o "$output" }" \
+      > "$1/facts/link.sh"
+    grep -qF -- "--emit-relocs,--strip-debug -o $output " "$1/facts/link.sh"
     (cd "$SECOND" && LD_LIBRARY_PATH="$FIRST/lib" \
-      measured "$1" "link-by-lld-$(basename "$file")" bash "$1/facts/link.sh")
-    stripped "$1/by-lld.so" "$2/${LIBRARIES[index]}"
-  done
+      measured "$1" "link-again-$(basename "$file")" bash "$1/facts/link.sh")
+    readelf -SW "$output" | grep -F .rela.text
+    # What a program loads must be what the package has.
+    stripped "$output" "$1/again.so"
+    diff <(sections_of "$1/package/${LIBRARIES[index]}") <(sections_of "$1/again.so") &&
+      echo "$file: the same sections as in the package" || true
+  done | tee "$1/facts/relink.txt"
   stripped "$(readlink -f "$SECOND/bin/clang-20")" "$2/bin/clang-20"
+  cp "$1/facts/"{costs,relink}.txt "$2/facts/"
 }
 
 testers() { # <work> <directory>
