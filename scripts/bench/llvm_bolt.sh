@@ -42,9 +42,9 @@ stand_in() { # <build>
   mkdir -p "$1/lib" "$1/bin"
   echo 'LLVM_20.1 { global: *; };' > "$1/versions.txt"
   options=(-fuse-ld=gold -shared "-Wl,--emit-relocs,--strip-debug,--version-script=$1/versions.txt")
-  # Not those that the shared library leaves to the programs that use them.
+  # Not those whose symbols the shared library lacks: they are of programs, or of no target.
   mapfile -t objects < <(find "$LLVM/lib" -name 'libLLVM*.a' -o -name 'libPolly*.a' |
-    grep -vE 'libLLVM(Testing|BOLT|Debuginfod|Exegesis)' | sort)
+    grep -vE 'libLLVM(Testing|BOLT|CFIVerify|Debuginfod|Diff|Exegesis|OptDriver|TableGen)' | sort)
   # shellcheck disable=SC2046
   "$LLVM/bin/clang++" "${options[@]}" -Wl,-z,defs,-soname,libLLVM.so.20.1 -Wl,--whole-archive \
     "${objects[@]}" -Wl,--no-whole-archive $("$LLVM/bin/llvm-config" --link-static --system-libs) \
