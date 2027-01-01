@@ -45,9 +45,9 @@ stand_in() { # <build>
   mapfile -t objects < <(find "$LLVM/lib" -name 'libLLVM*.a' -o -name 'libPolly*.a' |
     grep -vE 'libLLVM(Testing|BOLT)' | sort)
   # shellcheck disable=SC2046
-  "$LLVM/bin/clang++" "${options[@]}" -Wl,-soname,libLLVM.so.20.1 -Wl,--whole-archive \
+  "$LLVM/bin/clang++" "${options[@]}" -Wl,-z,defs,-soname,libLLVM.so.20.1 -Wl,--whole-archive \
     "${objects[@]}" -Wl,--no-whole-archive $("$LLVM/bin/llvm-config" --link-static --system-libs) \
-    -o "$1/lib/libLLVM.so.20.1"
+    -lffi -ledit -o "$1/lib/libLLVM.so.20.1"
   # Not those of the other programs, clang-tidy's and clangd's.
   mapfile -t objects < <(find "$LLVM/lib" -name 'libclang[A-Z]*.a' | grep -vE "$(printf '%s' \
     'libclang(Tidy|Daemon|Doc|Query|Move|Handle|IncludeCleaner|IncludeFixer|ReorderFields' \
@@ -56,6 +56,7 @@ stand_in() { # <build>
     "${objects[@]}" -Wl,--no-whole-archive -L"$1/lib" -l:libLLVM.so.20.1 \
     -o "$1/lib/libclang-cpp.so.20.1"
   cp -L "$LLVM/bin/clang" "$1/bin/clang-20"
+  "$1/bin/clang-20" --version
 }
 
 count() { # <work> <build>
@@ -68,6 +69,7 @@ count() { # <work> <build>
       "--instrumentation-file=$1/counts/$library" --instrumentation-file-append-pid \
       -o "$1/counting/lib/$library"
   done
+  "$1/counting/bin/clang-20" --version
 }
 
 compile_with() { # <work> <name> <build> <every>
