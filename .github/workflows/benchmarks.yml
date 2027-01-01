@@ -75,6 +75,9 @@ on:
       llvm_run:
         description: 'compilation: for b9, the run of a suite llvm whose build is measured; llvm: a run whose profile serves again; llvm-recipe: the run whose profile it adds, none for the recipe as it is'
         default: ''
+      llvm_build:
+        description: 'compilation: for b9, which build of that run is measured: llvm-build-1, or llvm-build-lld for the one that lld links'
+        default: llvm-build-1
       llvm_before:
         description: 'compilation: for b9, the run of an earlier build of ours, measured beside it; llvm-recipe: a run whose first clang serves again'
         default: ''
@@ -653,7 +656,7 @@ jobs:
       if: startsWith(matrix.campaign, 'b9')
       uses: actions/download-artifact@v4
       with:
-        name: llvm-build-1
+        name: ${{ inputs.llvm_build }}
         path: ${{ env.CORETRACE_LLVM }}
         run-id: ${{ inputs.llvm_run }}
         github-token: ${{ github.token }}
