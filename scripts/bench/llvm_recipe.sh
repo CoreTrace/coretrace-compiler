@@ -235,6 +235,8 @@ sections_of() { # <file>
   rm "$section"
 }
 
+symbols_of() { nm -D "$1" | awk '{ print $(NF - 1), $NF }' | sort; } # <library>
+
 against() { # <work> <directory>
   local theirs="$1/apt" file name
   mkdir -p "$theirs/lib" "$theirs/bin"
@@ -256,7 +258,9 @@ against() { # <work> <directory>
 }
 
 # The libraries of the package once more, with every address that their code holds (--emit-relocs)
-# and without debug information, whose own addresses would take gigabytes.
+# and without debug information, whose own addresses would take gigabytes. gold cannot do that and
+# leave out the functions that nothing calls (--gc-sections): these come along, and BOLT puts them
+# away from those that run.
 relink() { # <work> <directory>
   local file index command output
   mkdir -p "$2/lib" "$2/bin" "$2/facts"
@@ -264,16 +268,16 @@ relink() { # <work> <directory>
     file=${LINKED[index]}
     output="$2/${LIBRARIES[index]}"
     command=$(ninja -C "$SECOND" -t commands -s "$file" | tail -1)
+    command=${command// -Wl,--gc-sections / }
     echo "${command// -o "$file" / -Wl,--emit-relocs,--strip-debug -o "$output" }" \
       > "$1/facts/link.sh"
     grep -qF -- "--emit-relocs,--strip-debug -o $output " "$1/facts/link.sh"
     (cd "$SECOND" && LD_LIBRARY_PATH="$FIRST/lib" \
       measured "$1" "link-again-$(basename "$file")" bash "$1/facts/link.sh")
     readelf -SW "$output" | grep -F .rela.text
-    # What a program loads must be what the package has.
-    stripped "$output" "$1/again.so"
-    diff <(sections_of "$1/package/${LIBRARIES[index]}") <(sections_of "$1/again.so") &&
-      echo "$file: the same sections as in the package" || true
+    size "$1/package/${LIBRARIES[index]}" "$output"
+    diff <(symbols_of "$1/package/${LIBRARIES[index]}") <(symbols_of "$output") &&
+      echo "$file: the same symbols as in the package" || true
   done | tee "$1/facts/relink.txt"
   stripped "$(readlink -f "$SECOND/bin/clang-20")" "$2/bin/clang-20"
   cp "$1/facts/"{costs,relink}.txt "$2/facts/"
