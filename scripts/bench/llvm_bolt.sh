@@ -100,7 +100,8 @@ train() { # <work> [<every>]
 
 # What a program sees of a library before any of its code runs.
 seen_by_programs() { # <library>
-  nm -D "$1" | awk '{ print $(NF - 1), $NF }' | sort
+  # BOLT gives an absolute address to _end, the linker's mark, which each program has of its own.
+  nm -D "$1" | awk '{ print ($NF ~ /^_end@/ ? "-" : $(NF - 1)), $NF }' | sort
   readelf -dW "$1" | grep -oE '\((NEEDED|SONAME|RPATH|RUNPATH|FLAGS|FLAGS_1)\).*'
   readelf -VW "$1" | grep -oE 'Name: .*' | sort
   # Its stack must not become one that code can run from, nor its code one that can be written.
