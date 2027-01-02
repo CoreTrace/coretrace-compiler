@@ -315,7 +315,8 @@ beside() {
   ! "$SCRATCH/c" > "$OUT/sanitizer.txt" 2>&1 || fail "the sanitizer sees nothing"
   grep -m1 -E 'AddressSanitizer: stack-buffer-overflow|runtime error: index' "$OUT/sanitizer.txt"
   # Its list of exceptions, in the same package, changes what it instruments.
-  "$PREFIX/bin/clang" -### -fsanitize=address "$SCRATCH/c.c" 2>&1 | grep -q asan_ignorelist.txt ||
+  "$PREFIX/bin/clang" -### -fsanitize=address "$SCRATCH/c.c" 2> "$OUT/sanitizer-command.txt"
+  grep -q "$PREFIX/lib/clang/$MAJOR/share/asan_ignorelist.txt" "$OUT/sanitizer-command.txt" ||
     fail "its sanitizer has no list of exceptions"
   ok "its sanitizers are those of libclang-rt-$MAJOR-dev"
   clang_works "$PREFIX/bin/clang" "our clang, with lld" -fuse-ld=lld
