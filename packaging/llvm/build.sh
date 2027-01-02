@@ -66,16 +66,16 @@ rename_libraries() { # <debian>
   test -f "$lib/${name/LLVM/clang-cpp}"
 }
 
-digests_of() { find "$1" -type f -exec sha256sum {} + | cut -d' ' -f1 | sort -u; } # <directory>
-
-# Those of the maintainers: they also have the headers of compiler-rt and of Flang, which are not
-# built here. All those that the build made must be among them.
+# Those of the maintainers: they also have some of compiler-rt and of Flang, which are not built
+# here. Each of those that the build made too must be the same.
 take_their_headers() { # <debian> <scratch>
-  local headers="lib/clang/$MAJOR/include"
+  local headers="lib/clang/$MAJOR/include" differences
   local ours="$1/tmp/$PREFIX/$headers" theirs="$2/theirs/usr/lib/llvm-$MAJOR/$headers"
-  [[ -n "$(digests_of "$ours")" ]]
-  if [[ -n "$(comm -23 <(digests_of "$ours") <(digests_of "$theirs"))" ]]; then
-    echo "build: a header of clang is not one of apt.llvm.org's packages" >&2
+  test -f "$ours/stddef.h"
+  differences=$(diff -rq "$ours" "$theirs" || true)
+  echo "$differences"
+  if grep '^Files ' <<< "$differences"; then
+    echo "build: these headers of clang are not those of apt.llvm.org's packages" >&2
     return 1
   fi
   rm -r "${ours:?}"
