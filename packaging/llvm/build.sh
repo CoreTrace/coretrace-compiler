@@ -18,6 +18,8 @@ RECIPE=$HERE/../../scripts/bench/llvm_recipe.sh
 # What llvm-<major>-dev and libclang-<major>-dev bring: coretrace-llvm-<major>-dev links to it.
 LINKED=(llvm-@-dev libclang-@-dev llvm-@ llvm-@-tools llvm-@-runtime llvm-@-linker-tools
   libclang1-@)
+# What ours take files from: CMake's packages for Clang, and the headers that Clang finds by itself.
+COPIED=(clang-@ libclang-common-@-dev libclang-rt-@-dev)
 
 # The libraries that ours need: dpkg-shlibdeps finds there which packages to ask for.
 prepare() {
@@ -40,10 +42,6 @@ identify() {
 
 # What is packaged is what was measured and checked.
 known() { # <installed>
-  if [[ -s "$1/facts/headers.diff" ]]; then
-    echo "build: the headers of clang are not those of apt.llvm.org's packages" >&2
-    return 1
-  fi
   if [[ ! -e "$1/facts/package.txt" ]]; then
     echo "build: a trial: these are apt.llvm.org's own files, not a build"
     return 0
@@ -68,10 +66,24 @@ rename_libraries() { # <debian>
   test -f "$lib/${name/LLVM/clang-cpp}"
 }
 
+digests_of() { find "$1" -type f -exec sha256sum {} + | cut -d' ' -f1 | sort -u; } # <directory>
+
+# Those of the maintainers: they also have the headers of compiler-rt and of Flang, which are not
+# built here. All those that the build made must be among them.
+take_their_headers() { # <debian> <scratch>
+  local headers="lib/clang/$MAJOR/include"
+  local ours="$1/tmp/$PREFIX/$headers" theirs="$2/theirs/usr/lib/llvm-$MAJOR/$headers"
+  [[ -n "$(digests_of "$ours")" ]]
+  if [[ -n "$(comm -23 <(digests_of "$ours") <(digests_of "$theirs"))" ]]; then
+    echo "build: a header of clang is not one of apt.llvm.org's packages" >&2
+    return 1
+  fi
+  rm -r "${ours:?}"
+  cp -rL "$theirs" "$ours"
+}
+
 link_to_theirs() { # <debian> <scratch>
-  local theirs="$2/root/usr/lib/llvm-$MAJOR" ours="$1/dev/$PREFIX" entry file
-  (cd "$2" && "$RECIPE" download "${LINKED[@]//@/$MAJOR}" "clang-$MAJOR" &&
-    for file in *.deb; do dpkg-deb -x "$file" root; done)
+  local theirs="$2/theirs/usr/lib/llvm-$MAJOR" ours="$1/dev/$PREFIX" entry
   mkdir -p "$ours/bin"
   (cd "$theirs" && find bin lib -mindepth 1 -maxdepth 1 | sort) | while read -r entry; do
     [[ -e "$1/tmp/$PREFIX/$entry" || -L "$ours/$entry" || "$entry" == lib/cmake ]] && continue
@@ -105,12 +117,12 @@ provenance() { # <installed>
 
 # The date of the maintainers' package, not ours: the same files then give the same packages.
 date_of_theirs() { # <scratch>
-  zcat "$1/root/usr/share/doc/llvm-$MAJOR-dev/changelog.Debian.gz" > "$1/changelog"
+  zcat "$1/theirs/usr/share/doc/llvm-$MAJOR-dev/changelog.Debian.gz" > "$1/changelog"
   dpkg-parsechangelog -l "$1/changelog" -S Date
 }
 
 packages() { # <installed> <revision> <directory>
-  local source debian scratch devlibs version
+  local source debian scratch devlibs version package
   identify
   known "$1"
   mkdir -p "$3"
@@ -120,6 +132,9 @@ packages() { # <installed> <revision> <directory>
   mkdir -p "$debian/source" "$debian/tmp"
   cp -r "$1/usr" "$debian/tmp/"
   rename_libraries "$debian"
+  (cd "$scratch" && "$RECIPE" download "${LINKED[@]//@/$MAJOR}" "${COPIED[@]//@/$MAJOR}" &&
+    for package in *.deb; do dpkg-deb -x "$package" theirs; done)
+  take_their_headers "$debian" "$scratch"
   link_to_theirs "$debian" "$scratch"
   version=$LLVM+coretrace$2~${SYSTEM%-*}
   printf '%s (%s) UNRELEASED; urgency=medium\n\n  * From llvm-toolchain-%s %s.\n\n -- %s  %s\n' \
