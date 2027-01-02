@@ -38,9 +38,16 @@ fail() {
 
 install_packages() { apt-get install -y --no-install-recommends "$@" >> "$OUT/apt.log" 2>&1; }
 
-# Every file of the system and what it holds, but for what apt and dpkg note down.
+# The image may be older than the archive: what an update brings is not to be told from ours.
+update_system() {
+  apt-get update > "$OUT/apt.log" 2>&1
+  apt-get dist-upgrade -y >> "$OUT/apt.log" 2>&1
+}
+
+# Every file of the system and what it holds, but for what apt and dpkg note down, and our results.
 state() { # <file>
   local skip=(-path /proc -o -path /sys -o -path /dev -o -path /tmp -o -path /run -o -path /root
+    -o -path "$OUT" -o -path "$PACKAGES"
     -o -path /var/cache -o -path /var/log -o -path /var/lib/apt -o -path /var/lib/dpkg
     -o -path /etc/apt/sources.list.d)
   {
@@ -150,7 +157,7 @@ only_where_expected() { # <package>...
 
 clean() {
   local added
-  apt-get update > "$OUT/apt.log" 2>&1
+  update_system
   [[ -z "$(dpkg-query -W -f '${Package} ' '*llvm*' '*clang*' 2> /dev/null)" ]] ||
     fail "an LLVM is installed"
   state "$SCRATCH/before.txt"
@@ -257,7 +264,7 @@ prints_the_same() { # <label> <directory of the libraries> <command>...
 
 beside() {
   local theirs system="/usr/lib/$(uname -m)-linux-gnu"
-  apt-get update > "$OUT/apt.log" 2>&1
+  update_system
   # Those that the packages of LLVM brought: all that could be touched.
   mapfile -t theirs < <(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' "*llvm*" "*clang*" |
     sed -n 's/^ii *//p')
