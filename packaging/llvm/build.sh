@@ -51,9 +51,10 @@ known() { # <installed>
   echo "build: the files that were measured"
 }
 
-# Their names, from those of the build, as the recipe does in override_dh_install.
-rename_libraries() { # <debian>
-  local name lib="$1/built/$PREFIX/lib" dev="$1/dev/$PREFIX/lib"
+# The names of the packages, from those of the build, as the recipe gives them in its targets
+# override_dh_install and override_dh_auto_install.
+rename() { # <debian>
+  local name lib="$1/built/$PREFIX/lib" bin="$1/built/$PREFIX/bin" dev="$1/dev/$PREFIX/lib"
   mkdir -p "$dev"
   name=$(objdump -p "$lib/libLLVM.so.1" | awk '$1 == "SONAME" { print $2 }')
   # The links are names that only a linker, or CMake, asks for: below, in the other package.
@@ -64,6 +65,20 @@ rename_libraries() { # <debian>
   ln -s "$name" "$dev/libLLVM-$MAJOR.so"
   ln -s "${name/LLVM/clang-cpp}" "$dev/libclang-cpp.so"
   test -f "$lib/${name/LLVM/clang-cpp}"
+  mv "$bin/clang-$MAJOR" "$bin/clang"
+  ln -s clang "$bin/clang-$MAJOR"
+}
+
+# What clang looks for beside itself: the sanitizers with their list of exceptions, lld, and the
+# plugin of gold for LTO. Each is in a package of the maintainers that may be installed or not;
+# clang tells a link to nothing from a file.
+link_to_optional() { # <debian>
+  local file theirs=/usr/lib/llvm-$MAJOR ours="$1/clang/$PREFIX"
+  mkdir -p "$ours/bin" "$ours/lib/clang/$MAJOR"
+  for file in "lib/clang/$MAJOR/lib" "lib/clang/$MAJOR/share" lib/LLVMgold.so \
+    bin/lld bin/ld.lld bin/ld64.lld bin/lld-link bin/wasm-ld; do
+    ln -s "$theirs/$file" "$ours/$file"
+  done
 }
 
 # Those of the maintainers: they also have some of compiler-rt and of Flang, which are not built
@@ -86,7 +101,8 @@ link_to_theirs() { # <debian> <scratch>
   local theirs="$2/theirs/usr/lib/llvm-$MAJOR" ours="$1/dev/$PREFIX" entry
   mkdir -p "$ours/bin"
   (cd "$theirs" && find bin lib -mindepth 1 -maxdepth 1 | sort) | while read -r entry; do
-    [[ -e "$1/built/$PREFIX/$entry" || -L "$ours/$entry" || "$entry" == lib/cmake ]] && continue
+    [[ -e "$1/built/$PREFIX/$entry" || -L "$ours/$entry" || -L "$1/clang/$PREFIX/$entry" ||
+      "$entry" == lib/cmake ]] && continue
     ln -s "/usr/lib/llvm-$MAJOR/$entry" "$ours/$entry"
   done
   ln -s "/usr/lib/llvm-$MAJOR/include" "$ours/include"
@@ -131,7 +147,8 @@ packages() { # <installed> <revision> <directory>
   scratch=$(mktemp -d)
   mkdir -p "$debian/source" "$debian/built"
   cp -r "$1/usr" "$debian/built/"
-  rename_libraries "$debian"
+  rename "$debian"
+  link_to_optional "$debian"
   (cd "$scratch" && "$RECIPE" download "${LINKED[@]//@/$MAJOR}" "${COPIED[@]//@/$MAJOR}" &&
     for package in *.deb; do dpkg-deb -x "$package" theirs; done)
   take_their_headers "$debian" "$scratch"

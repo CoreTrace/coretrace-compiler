@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The packages of coretrace-llvm, from what build.sh lays out: debian/built, which cmake installed,
-# and debian/dev, the links to the packages of apt.llvm.org.
+# and the links to the packages of apt.llvm.org, in debian/clang and debian/dev.
 NAME := $(shell sed -n 's/^Source: //p' debian/control)
 MAJOR := $(lastword $(subst -, ,$(NAME)))
 PREFIX := usr/lib/$(NAME)
@@ -13,6 +13,7 @@ PREFIX := usr/lib/$(NAME)
 override_dh_install:
 	dh_install -p$(NAME)-libs --sourcedir=debian/built $(PREFIX)/lib
 	dh_install -pcoretrace-clang-$(MAJOR) --sourcedir=debian/built $(PREFIX)/bin
+	dh_install -pcoretrace-clang-$(MAJOR) --sourcedir=debian/clang usr
 	dh_install -p$(NAME)-dev --sourcedir=debian/dev usr
 
 override_dh_missing:
@@ -20,13 +21,6 @@ override_dh_missing:
 
 override_dh_installdocs:
 	dh_installdocs debian/provenance.txt
-
-# The sanitizers and the other libraries of compiler-rt are not built: those of apt.llvm.org,
-# or of Ubuntu, are found if they are installed.
-override_dh_link:
-	dh_link -pcoretrace-clang-$(MAJOR) usr/lib/llvm-$(MAJOR)/lib/clang/$(MAJOR)/lib \
-		$(PREFIX)/lib/clang/$(MAJOR)/lib
-	dh_link --remaining-packages
 
 # Only who asks for these libraries gets them: the loader is not told where they are, and no
 # package comes to depend on them by itself.

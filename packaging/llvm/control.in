@@ -28,7 +28,7 @@ Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends},
  coretrace-llvm-@MAJOR@-libs (= ${binary:Version}),
  @DEVLIBS@, libc6-dev, binutils
-Suggests: libclang-rt-@MAJOR@-dev
+Suggests: libclang-rt-@MAJOR@-dev, lld-@MAJOR@, llvm-@MAJOR@-linker-tools
 Built-Using: @SOURCES@
 Description: C and C++ compiler compiled with a profile
  LLVM and Clang @LLVM@, from the sources and by the recipe of apt.llvm.org,
@@ -36,7 +36,9 @@ Description: C and C++ compiler compiled with a profile
  run (PGO), which makes them faster.
  .
  This package contains /usr/lib/coretrace-llvm-@MAJOR@/bin/clang, which is not in
- the PATH. Its sanitizers are those of libclang-rt-@MAJOR@-dev.
+ the PATH. It uses the sanitizers of libclang-rt-@MAJOR@-dev, the linker of
+ lld-@MAJOR@, and the plugin of llvm-@MAJOR@-linker-tools for LTO with gold, where
+ they are installed.
 
 Package: coretrace-llvm-@MAJOR@-dev
 Architecture: any
