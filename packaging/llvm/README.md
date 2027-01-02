@@ -10,9 +10,9 @@ Ubuntu 24.04 on amd64 is built and tested.
 
 | Package | Content | Needs |
 | --- | --- | --- |
-| `coretrace-llvm-20-libs` | `libLLVM`, `libclang-cpp`, and the headers that Clang finds by itself. **All that a program built with compilerlib needs to run** | libraries of Ubuntu only |
-| `coretrace-clang-20` | `clang` and `clang++` | `-libs`, and the compiler libraries that apt.llvm.org's `clang-20` asks for |
-| `coretrace-llvm-20-dev` | CMake's packages, and links to the headers, static libraries and tools of the standard LLVM. **Only to build programs** | both, and `llvm-20-dev` and `libclang-20-dev` of apt.llvm.org, of the same version of LLVM |
+| `coretrace-llvm-20-libs` (48 MB, 215 MiB installed) | `libLLVM`, `libclang-cpp`, and the headers that Clang finds by itself. **All that a program built with compilerlib needs to run** | libraries of Ubuntu only |
+| `coretrace-clang-20` (47 kB) | `clang` and `clang++` | `-libs`, and the compiler libraries that apt.llvm.org's `clang-20` asks for |
+| `coretrace-llvm-20-dev` (102 kB) | CMake's packages, and links to the headers, static libraries and tools of the standard LLVM. **Only to build programs** | both, and `llvm-20-dev` and `libclang-20-dev` of apt.llvm.org, of the same version of LLVM |
 
 - The three are of one revision: each asks for the exact version of the others.
 - Everything is in `/usr/lib/coretrace-llvm-20`. The loader, the shell and CMake do not look there by
@@ -109,7 +109,7 @@ as measured for 20.1.8; most of it needs no one.
 | 5 | The functions left out of it, as above | check | find again | one more build for a major version |
 | 6 | **Build twice**, one of them from nothing, and compare: the same files | yes | yes | 1 h 20, and 2 h 25 from nothing |
 | 7 | Write their digests in `<version>-<system>.sha256` | yes | yes | |
-| 8 | Packages, and their checks (`llvm-packages`) | yes | yes | see the run |
+| 8 | Packages, and their checks (`llvm-packages`) | yes | yes | 3 min, then 10 min side by side |
 | 9 | Compatibility and speed on the installed packages (`b9-check`, `b9-abi`, `b9-upstream`, `b9-homogeneous`, `b9`, `b9-docker`, `b9-consumers`) | yes | yes | 2 h 40, side by side |
 
 `build.sh` refuses files whose digests are not the ones of step 7, and headers that are not those of the
