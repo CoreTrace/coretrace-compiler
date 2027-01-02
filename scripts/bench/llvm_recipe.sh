@@ -25,10 +25,13 @@
 #   llvm_recipe.sh against <work> <directory>   the package against the files of apt.llvm.org's
 #
 # Then, on what is built:
-#   llvm_recipe.sh put <work> <directory>       the files that llvm_packages.sh packages, installed
-#                                               there by cmake as the recipe does, under PREFIX
+#   llvm_recipe.sh put <work> <directory>       the files of packaging/llvm/build.sh, installed there
+#                                               by cmake as the recipe does, under PREFIX
 #   llvm_recipe.sh relink <work> <directory>    the same objects, linked for llvm_bolt.sh
 #   llvm_recipe.sh testers <work> <directory>   c-index-test and its libclang, of the same build
+#
+# And, for the packages of packaging/llvm: snapshot <package>..., download <package>..., version,
+# digests, inlined and sections <file>, below.
 #
 # Only these files are built, of all that the recipe makes, and what they need: the whole of it
 # takes ten hours.
@@ -74,16 +77,34 @@ packages_of_apt_llvm_org() { # install|download <package>...
   DEBIAN_FRONTEND=noninteractive apt-get "$command" -y --no-install-recommends "${packages[@]}"
 }
 
-prepare() {
+# The archive of Ubuntu as of that day, and packages from it.
+snapshot() { # <package>...
   sed -i -E "s|^URIs: .*|URIs: $SNAPSHOT/|" /etc/apt/sources.list.d/ubuntu.sources
   export DEBIAN_FRONTEND=noninteractive
   apt-get -o Acquire::https::Verify-Peer=false update
   apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates
+  apt-get install -y --no-install-recommends build-essential dpkg-dev "$@"
+}
+
+prepare() {
   # Before what the recipe asks for: "lld | binutils-gold" is then met, as it was there.
-  apt-get install -y --no-install-recommends build-essential dpkg-dev gnupg time
+  snapshot gnupg time
   repository_of_apt_llvm_org deb-src
   apt-get build-dep -y --no-install-recommends "llvm-toolchain-20=$PACKAGE"
 }
+
+version() { echo "$PACKAGE"; }
+
+inlined() { echo "$INLINED"; }
+
+# Of the files of its source package, as the signed index of apt.llvm.org gives them.
+digests() {
+  repository_of_apt_llvm_org deb-src > /dev/null
+  apt-get source --print-uris "llvm-toolchain-20=$PACKAGE" |
+    sed -nE "s/^'[^']+' ([^ ]+) [0-9]+ SHA256:([0-9a-f]{64})$/\\2  \\1/p"
+}
+
+download() { packages_of_apt_llvm_org download "$@" > /dev/null; } # <package>...
 
 sources() { # <work>
   mkdir -p "$(dirname "$SOURCE")" "$1/facts"
@@ -239,6 +260,8 @@ sections_of() { # <file>
   rm "$section"
 }
 
+sections() { sections_of "$1"; } # <file>
+
 symbols_of() { nm -D "$1" | awk '{ print $(NF - 1), $NF }' | sort; } # <library>
 
 against() { # <work> <directory>
@@ -277,7 +300,7 @@ put() { # <work> <directory>
   mkdir -p "$theirs"
   (cd "$theirs" && packages_of_apt_llvm_org download libclang-common-20-dev libclang-rt-20-dev \
     > /dev/null && for file in *.deb; do dpkg-deb -x "$file" root; done)
-  # Nothing is lost if they differ: llvm_packages.sh refuses that.
+  # Nothing is lost if they differ: packaging/llvm/build.sh refuses that.
   diff -r "$theirs/root/usr/lib/llvm-20/lib/clang/20/include" "$headers" \
     > "$1/facts/headers.diff" || cat "$1/facts/headers.diff"
   echo "headers of clang: $(find "$headers" -type f | wc -l) files"
@@ -328,7 +351,8 @@ testers() { # <work> <directory>
 command="${1:?usage: llvm_recipe.sh prepare | <command> <work> ...}"
 shift
 case "$command" in
-  prepare | sources | first | pack | unpack | rehearse | configure | foretell | build | \
-    package | against | put | relink | testers) "$command" "$@" ;;
+  snapshot | version | digests | inlined | download | sections | prepare | sources | first | \
+    pack | unpack | rehearse | configure | foretell | build | package | against | put | relink | \
+    testers) "$command" "$@" ;;
   *) echo "llvm_recipe: unknown command $command" >&2; exit 2 ;;
 esac
