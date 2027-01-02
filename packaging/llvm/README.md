@@ -18,10 +18,14 @@ Ubuntu 24.04 on amd64 is built and tested.
 - Everything is in `/usr/lib/coretrace-llvm-20`. The loader, the shell and CMake do not look there by
   themselves: **the standard LLVM stays the default one**, and nothing of it is replaced.
 - Nothing runs when they are installed: no script, no `ldconfig`, no alternative, no variable.
-- The sanitizers are not rebuilt: those of `libclang-rt-20-dev` are used if it is installed.
+- Our `clang` finds what the standard one finds beside itself, if it is installed: the sanitizers of
+  `libclang-rt-20-dev`, `lld-20`, and the LTO plugin of `llvm-20-linker-tools`. These are not rebuilt.
+  The tools for other devices (CUDA, HIP) are not covered.
 
-`-dev` copies nothing that the maintainers already give: their headers are those that this LLVM was
-built with. This is why it asks for their packages, and refuses those of Ubuntu, which are of 20.1.2.
+The headers that Clang finds by itself are the maintainers' files, copied: each one that the build made
+was compared with theirs. `-dev` copies nothing but CMake's packages: the headers of LLVM and Clang are
+those that this LLVM was built with. This is why it asks for the maintainers' packages, and refuses
+those of Ubuntu, which are of 20.1.2.
 
 ## Choosing it
 
