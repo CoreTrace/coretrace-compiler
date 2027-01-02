@@ -338,7 +338,9 @@ beside() {
   # What the compiler of both needs stays: our clang asks for it.
   apt-get purge -y "${theirs[@]}" >> "$OUT/apt.log" 2>&1
   apt-get autoremove --purge -y >> "$OUT/apt.log" 2>&1
-  ! command -v "clang-$MAJOR" || fail "the standard clang is still there"
+  # Not `command -v`: the shell remembers where it was.
+  [[ ! -e "/usr/bin/clang-$MAJOR" && ! -e "/usr/lib/llvm-$MAJOR" ]] ||
+    fail "the standard LLVM is still there"
   clang_works "$PREFIX/bin/clang" "our clang, alone"
   loads_from "$PREFIX/lib" "$PREFIX/bin/clang" -c "$SCRATCH/b.cpp" -o "$SCRATCH/b.o"
   prints_the_same ours-alone "$PREFIX/lib" "$SCRATCH/ours/probe"
