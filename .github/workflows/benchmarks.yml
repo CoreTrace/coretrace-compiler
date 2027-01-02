@@ -443,11 +443,12 @@ jobs:
           tree=/build/source/build-llvm/tools/clang/stage2-bins
           cp /work/same/lib/libLLVM.so.20.1 "$tree/lib/libLLVM.so.1"
           cp /work/same/lib/libclang-cpp.so.20.1 "$tree/lib/"
-          # The links that come with a library when it is linked.
+          cp /work/same/bin/clang-20 "$tree/bin/"
+          # The links that come with each of them when it is linked.
           ln -sf libLLVM.so.1 "$tree/lib/libLLVM.so.20.1"
           ln -sf libLLVM.so.20.1 "$tree/lib/libLLVM.so"
           ln -sf libclang-cpp.so.20.1 "$tree/lib/libclang-cpp.so"
-          cp /work/same/bin/clang-20 "$tree/bin/"
+          ln -sf clang-20 "$tree/bin/clang"
         fi
         scripts/bench/llvm_recipe.sh put /work /work/installed
         # An artifact keeps neither links nor modes.
