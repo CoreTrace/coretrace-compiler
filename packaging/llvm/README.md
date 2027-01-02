@@ -107,7 +107,7 @@ as measured for 20.1.8; most of it needs no one.
 | 3 | **Control**: their recipe as it is must give their files (`llvm-recipe` without a profile) | yes | yes | 1 h 05 for the first clang, which serves again, then 1 h 45 |
 | 4 | The profile | the same one: functions that changed are compiled without it, and counted | a new one (`llvm`, `llvm-profile`): the training sources may need an update | 1 h |
 | 5 | The functions left out of it, as above | check | find again | one more build for a major version |
-| 6 | **Build twice**, one of them from nothing, and compare: the same files | yes | yes | 1 h 20, and 2 h 25 from nothing |
+| 6 | **Build twice**, one of them from nothing, and compare: the same files | yes | yes | 1 h 20, and 2 h 25 to 3 h from nothing |
 | 7 | Write their digests in `<version>-<system>.sha256` | yes | yes | |
 | 8 | Packages, and their checks (`llvm-packages`) | yes | yes | 3 min, then 10 min side by side |
 | 9 | Compatibility and speed on the installed packages (`b9-check`, `b9-abi`, `b9-upstream`, `b9-homogeneous`, `b9`, `b9-docker`, `b9-consumers`) | yes | yes | 2 h 40, side by side |
