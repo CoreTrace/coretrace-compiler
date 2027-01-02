@@ -15,6 +15,7 @@
 #   before      the same from $CORETRACE_LLVM_BEFORE, to compare two of ours
 #
 #   llvm_builds.sh unpack <directory> <name>...   gives <directory>/<name>/{bin,include,lib...}
+#   llvm_builds.sh prefix <prefix>                where its files are, if it is installed
 #   llvm_builds.sh describe <name> <prefix>       says how a build was made, from its files alone
 #
 # What is downloaded is checked against the digests below.
@@ -118,6 +119,13 @@ unpack() { # <directory> <name>
         "$prefix/lib/cmake/clang/ClangTargets.cmake"
       ;;
     coretrace | before)
+      from="${CORETRACE_LLVM:?}"
+      [[ "$2" == coretrace ]] || from="${CORETRACE_LLVM_BEFORE:?}"
+      if [[ -d "$from/lib/cmake" ]]; then
+        # Installed from its packages, which hold all of the above.
+        ln -s "$(readlink -f "$from")" "$prefix"
+        return 0
+      fi
       cp -rs /usr/lib/llvm-20/. "$prefix"
       # CMake finds the libraries from the place of its packages: copies, not links.
       rm -rf "$prefix/lib/cmake"
@@ -130,8 +138,6 @@ unpack() { # <directory> <name>
         done
         rm "$prefix/$file"
       done
-      from="${CORETRACE_LLVM:?}"
-      [[ "$2" == coretrace ]] || from="${CORETRACE_LLVM_BEFORE:?}"
       cp "$from"/lib/*.so.20.1 "$prefix/lib/"
       cp "$from/bin/clang-20" "$prefix/bin/clang"
       chmod +x "$prefix/bin/clang"
@@ -213,7 +219,15 @@ describe() { # <name> <prefix>
   fi
 }
 
-command="${1:?usage: llvm_builds.sh unpack <directory> <name>... | describe <name> <prefix>}"
+# A project names the place where packages are installed, not a link to it.
+prefix() { # <prefix>
+  local real
+  real=$(readlink -f "$1")
+  [[ "$real" == /usr/lib/coretrace-* ]] || real=$1
+  echo "$real"
+}
+
+command="${1:?usage: llvm_builds.sh unpack <directory> <name>... | prefix <prefix> | describe <name> <prefix>}"
 shift
 case "$command" in
   unpack)
@@ -221,6 +235,6 @@ case "$command" in
     shift
     for name in "$@"; do unpack "$directory" "$name"; done
     ;;
-  describe) describe "$@" ;;
+  prefix | describe) "$command" "$@" ;;
   *) echo "llvm_builds: unknown command $command" >&2; exit 2 ;;
 esac
