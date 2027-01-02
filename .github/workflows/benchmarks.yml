@@ -427,6 +427,27 @@ jobs:
         retention-days: 90
 
     # From here on, once the build is kept: it takes nothing from it.
+    - name: Install what the packages hold
+      run: |
+        if [[ ! -e /work/facts/build-second.log ]]; then
+          # Without a build, the files of the packages in its place.
+          tree=/build/source/build-llvm/tools/clang/stage2-bins
+          cp /work/same/lib/libLLVM.so.20.1 "$tree/lib/libLLVM.so.1"
+          ln -sf libLLVM.so.1 "$tree/lib/libLLVM.so.20.1"
+          cp /work/same/lib/libclang-cpp.so.20.1 "$tree/lib/"
+          cp /work/same/bin/clang-20 "$tree/bin/"
+        fi
+        scripts/bench/llvm_recipe.sh put /work /work/installed
+        # An artifact keeps neither links nor modes.
+        tar -C /work/installed -cf /work/installed.tar .
+
+    - name: Keep what the packages hold
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-installed
+        path: /work/installed.tar
+        retention-days: 90
+
     - name: Link the same objects again for BOLT, and build the tools of a test
       if: ${{ !inputs.reduced }}
       run: |
