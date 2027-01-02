@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 336" width="740" height="336" role="img" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title>What is left to gain is in the analyzer&#x27;s own code</title>
+<rect x="0.0" y="0.0" width="740.0" height="336.0" rx="0" fill="#ffffff"/>
+<text x="24.0" y="32.0" font-size="16" fill="#191919" text-anchor="start" font-weight="600">What is left to gain is in the analyzer&#x27;s own code</text>
+<text x="24.0" y="52.0" font-size="13" fill="#666666" text-anchor="start" font-weight="normal">Time of one run, starting from R2</text>
+<rect x="24.0" y="70.0" width="12.0" height="12.0" rx="2" fill="#257de0"/>
+<text x="42.0" y="81.0" font-size="13" fill="#666666" text-anchor="start" font-weight="normal">measured</text>
+<rect x="124.0" y="70.0" width="12.0" height="12.0" rx="2" fill="#f47230"/>
+<text x="142.0" y="81.0" font-size="13" fill="#666666" text-anchor="start" font-weight="normal">calculated with the law: nothing of this was built or measured</text>
+<text x="320.0" y="115.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">R2, measured</text>
+<rect x="330.0" y="100.0" width="322.9" height="20.0" rx="4" fill="#257de0"/>
+<text x="660.9" y="115.0" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">137 s</text>
+<text x="320.0" y="147.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">The load, twice as fast</text>
+<rect x="330.0" y="132.0" width="264.8" height="20.0" rx="4" fill="#f47230"/>
+<text x="602.8" y="147.0" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">113 s</text>
+<text x="320.0" y="179.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">The load, in no time</text>
+<rect x="330.0" y="164.0" width="206.6" height="20.0" rx="4" fill="#f47230"/>
+<text x="544.6" y="179.0" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">88 s</text>
+<text x="320.0" y="211.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">The cross-file summaries, twice as fast</text>
+<rect x="330.0" y="196.0" width="254.9" height="20.0" rx="4" fill="#f47230"/>
+<text x="592.9" y="211.0" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">108 s</text>
+<text x="320.0" y="243.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">The cross-file summaries, in no time</text>
+<rect x="330.0" y="228.0" width="187.0" height="20.0" rx="4" fill="#f47230"/>
+<text x="525.0" y="243.0" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">80 s</text>
+<text x="320.0" y="275.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">ownership::solve (estimated share), twice as fast</text>
+<rect x="330.0" y="260.0" width="258.4" height="20.0" rx="4" fill="#f47230"/>
+<text x="596.4" y="275.0" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">110 s</text>
+<text x="320.0" y="307.0" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">ownership::solve (estimated share), in no time</text>
+<rect x="330.0" y="292.0" width="194.0" height="20.0" rx="4" fill="#f47230"/>
+<text x="532.0" y="307.0" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">83 s</text>
+<line x1="330.0" y1="94.0" x2="330.0" y2="324.0" stroke="#8c8c8c" stroke-width="1"/>
+</svg>

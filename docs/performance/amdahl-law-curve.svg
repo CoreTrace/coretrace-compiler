@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 396" width="740" height="396" role="img" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title>The law, and the two builds</title>
+<rect x="0.0" y="0.0" width="740.0" height="396.0" rx="0" fill="#ffffff"/>
+<text x="24.0" y="32.0" font-size="16" fill="#191919" text-anchor="start" font-weight="600">The law, and the two builds</text>
+<text x="24.0" y="52.0" font-size="13" fill="#666666" text-anchor="start" font-weight="normal">Speedup of the whole run from apt, where the load takes 40.7 % of the time</text>
+<line x1="60.0" y1="334.0" x2="650.0" y2="334.0" stroke="#e4e4e4" stroke-width="1"/>
+<text x="52.0" y="338.0" font-size="12" fill="#666666" text-anchor="end" font-weight="normal">×1.0</text>
+<line x1="60.0" y1="271.5" x2="650.0" y2="271.5" stroke="#e4e4e4" stroke-width="1"/>
+<text x="52.0" y="275.5" font-size="12" fill="#666666" text-anchor="end" font-weight="normal">×1.2</text>
+<line x1="60.0" y1="209.0" x2="650.0" y2="209.0" stroke="#e4e4e4" stroke-width="1"/>
+<text x="52.0" y="213.0" font-size="12" fill="#666666" text-anchor="end" font-weight="normal">×1.4</text>
+<line x1="60.0" y1="146.5" x2="650.0" y2="146.5" stroke="#e4e4e4" stroke-width="1"/>
+<text x="52.0" y="150.5" font-size="12" fill="#666666" text-anchor="end" font-weight="normal">×1.6</text>
+<line x1="60.0" y1="84.0" x2="650.0" y2="84.0" stroke="#e4e4e4" stroke-width="1"/>
+<text x="52.0" y="88.0" font-size="12" fill="#666666" text-anchor="end" font-weight="normal">×1.8</text>
+<text x="60.0" y="354.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">×1</text>
+<text x="125.6" y="354.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">×2</text>
+<text x="256.7" y="354.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">×4</text>
+<text x="387.8" y="354.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">×6</text>
+<text x="518.9" y="354.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">×8</text>
+<text x="650.0" y="354.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">×10</text>
+<text x="355.0" y="376.0" font-size="13" fill="#666666" text-anchor="middle" font-weight="normal">How much faster the load is, s</text>
+<line x1="60.0" y1="119.7" x2="650.0" y2="119.7" stroke="#8c8c8c" stroke-width="2" stroke-dasharray="6 5"/>
+<text x="650.0" y="111.7" font-size="13" fill="#191919" text-anchor="end" font-weight="normal">ceiling ×1.69, if the load took no time</text>
+<polyline points="60.0,334.0 63.3,327.8 66.6,322.0 69.8,316.5 73.1,311.3 76.4,306.3 79.7,301.6 82.9,297.2 86.2,292.9 89.5,288.8 92.8,285.0 96.1,281.3 99.3,277.7 102.6,274.4 105.9,271.1 109.2,268.0 112.4,265.0 115.7,262.2 119.0,259.4 122.3,256.8 125.6,254.2 128.8,251.8 132.1,249.4 135.4,247.1 138.7,244.9 141.9,242.8 145.2,240.7 148.5,238.7 151.8,236.8 155.1,234.9 158.3,233.1 161.6,231.3 164.9,229.6 168.2,228.0 171.4,226.4 174.7,224.8 178.0,223.3 181.3,221.9 184.6,220.4 187.8,219.1 191.1,217.7 194.4,216.4 197.7,215.1 200.9,213.9 204.2,212.7 207.5,211.5 210.8,210.3 214.1,209.2 217.3,208.1 220.6,207.0 223.9,206.0 227.2,205.0 230.4,204.0 233.7,203.0 237.0,202.1 240.3,201.1 243.6,200.2 246.8,199.3 250.1,198.5 253.4,197.6 256.7,196.8 259.9,196.0 263.2,195.2 266.5,194.4 269.8,193.6 273.1,192.9 276.3,192.2 279.6,191.4 282.9,190.7 286.2,190.0 289.4,189.4 292.7,188.7 296.0,188.0 299.3,187.4 302.6,186.8 305.8,186.2 309.1,185.6 312.4,185.0 315.7,184.4 318.9,183.8 322.2,183.2 325.5,182.7 328.8,182.1 332.1,181.6 335.3,181.1 338.6,180.6 341.9,180.1 345.2,179.6 348.4,179.1 351.7,178.6 355.0,178.1 358.3,177.6 361.6,177.2 364.8,176.7 368.1,176.3 371.4,175.8 374.7,175.4 377.9,175.0 381.2,174.6 384.5,174.1 387.8,173.7 391.1,173.3 394.3,172.9 397.6,172.5 400.9,172.2 404.2,171.8 407.4,171.4 410.7,171.0 414.0,170.7 417.3,170.3 420.6,170.0 423.8,169.6 427.1,169.3 430.4,168.9 433.7,168.6 436.9,168.3 440.2,168.0 443.5,167.6 446.8,167.3 450.1,167.0 453.3,166.7 456.6,166.4 459.9,166.1 463.2,165.8 466.4,165.5 469.7,165.2 473.0,164.9 476.3,164.7 479.6,164.4 482.8,164.1 486.1,163.8 489.4,163.6 492.7,163.3 495.9,163.0 499.2,162.8 502.5,162.5 505.8,162.3 509.1,162.0 512.3,161.8 515.6,161.5 518.9,161.3 522.2,161.1 525.4,160.8 528.7,160.6 532.0,160.4 535.3,160.1 538.6,159.9 541.8,159.7 545.1,159.5 548.4,159.2 551.7,159.0 554.9,158.8 558.2,158.6 561.5,158.4 564.8,158.2 568.1,158.0 571.3,157.8 574.6,157.6 577.9,157.4 581.2,157.2 584.4,157.0 587.7,156.8 591.0,156.6 594.3,156.4 597.6,156.2 600.8,156.1 604.1,155.9 607.4,155.7 610.7,155.5 613.9,155.3 617.2,155.2 620.5,155.0 623.8,154.8 627.1,154.7 630.3,154.5 633.6,154.3 636.9,154.2 640.2,154.0 643.4,153.8 646.7,153.7 650.0,153.5" fill="none" stroke="#257de0" stroke-width="2"/>
+<circle cx="74.7" cy="307.6" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="86.7" y="324.6" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">R2, observed: ×1.085</text>
+<circle cx="83.0" cy="296.4" r="6" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="95.0" y="302.4" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">R4, observed: ×1.120</text>
+</svg>
