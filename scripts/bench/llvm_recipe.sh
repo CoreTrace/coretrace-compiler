@@ -25,6 +25,8 @@
 #   llvm_recipe.sh against <work> <directory>   the package against the files of apt.llvm.org's
 #
 # Then, on what is built:
+#   llvm_recipe.sh put <work> <directory>       the files that llvm_packages.sh packages, installed
+#                                               there by cmake as the recipe does, under PREFIX
 #   llvm_recipe.sh relink <work> <directory>    the same objects, linked for llvm_bolt.sh
 #   llvm_recipe.sh testers <work> <directory>   c-index-test and its libclang, of the same build
 #
@@ -44,6 +46,8 @@ SECOND=$FIRST/tools/clang/stage2-bins
 LIBRARIES=(lib/libLLVM.so.20.1 lib/libclang-cpp.so.20.1)
 # The names that they are linked under: the first of LIBRARIES is a link to this one.
 LINKED=(lib/libLLVM.so.1 lib/libclang-cpp.so.20.1)
+# The place of our packages: not one where the loader, CMake or a shell looks by itself.
+PREFIX=/usr/lib/coretrace-llvm-20
 # The functions of templates that no program can compile for itself, and that a profile has inlined
 # in the one place that calls each: these, then those that call them.
 INLINED='(21SymbolTableListTraitsINS_11InstructionE.*15setSymTabObjectIPNS_8FunctionE'
@@ -257,6 +261,32 @@ against() { # <work> <directory>
   cp "$1/facts/against-apt.txt" "$2/facts/"
 }
 
+# The recipe installs everything that it built: these are the same rules, for what is built here.
+# They leave out of the libraries the search path that only the tree of the build needs.
+put() { # <work> <directory>
+  local component headers="$2$PREFIX/lib/clang/20/include" theirs="$1/headers" file
+  LD_LIBRARY_PATH="$FIRST/lib" ninja -C "$SECOND" clang-resource-headers | tail -1
+  for component in LLVM clang-cpp clang clang-resource-headers; do
+    DESTDIR="$2" cmake --install "$SECOND" --prefix "$PREFIX" --component "$component"
+  done
+  # The libraries that programs run with (sanitizers, profiles) are not built here; their headers
+  # are sources, which the recipe copies as they are.
+  (cd "$SOURCE/compiler-rt/include" &&
+    find . \( -name '*.h' -o -name '*.inc' \) -exec cp --parents -t "$headers" {} +)
+  # The headers that apt.llvm.org's clang finds by itself, in two of its packages.
+  mkdir -p "$theirs"
+  (cd "$theirs" && packages_of_apt_llvm_org download libclang-common-20-dev libclang-rt-20-dev \
+    > /dev/null && for file in *.deb; do dpkg-deb -x "$file" root; done)
+  # Nothing is lost if they differ: llvm_packages.sh refuses that.
+  diff -r "$theirs/root/usr/lib/llvm-20/lib/clang/20/include" "$headers" \
+    > "$1/facts/headers.diff" || cat "$1/facts/headers.diff"
+  echo "headers of clang: $(find "$headers" -type f | wc -l) files"
+  # What says under which terms all of this is given.
+  cp "$SOURCE/debian/copyright" "$2/copyright"
+  cp -r "$1/facts" "$2/"
+  (cd "$2$PREFIX" && find . -path ./lib/clang/20/include -prune -o -printf '%y %m %p %l\n' | sort)
+}
+
 # The libraries of the package once more, with every address that their code holds (--emit-relocs)
 # and without debug information, whose own addresses would take gigabytes. gold cannot do that and
 # leave out the functions that nothing calls (--gc-sections): these come along, and BOLT puts them
@@ -299,6 +329,6 @@ command="${1:?usage: llvm_recipe.sh prepare | <command> <work> ...}"
 shift
 case "$command" in
   prepare | sources | first | pack | unpack | rehearse | configure | foretell | build | \
-    package | against | relink | testers) "$command" "$@" ;;
+    package | against | put | relink | testers) "$command" "$@" ;;
   *) echo "llvm_recipe: unknown command $command" >&2; exit 2 ;;
 esac
