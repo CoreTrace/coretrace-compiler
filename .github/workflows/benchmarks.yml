@@ -599,7 +599,7 @@ jobs:
         mkdir /work/installed
         tar -C /work/installed -xf /work/installed.tar
         rm /work/installed.tar
-        for revision in 0.1 0.2; do
+        for revision in 0.3 0.4; do
           packaging/llvm/build.sh packages /work/installed "$revision" /work/packages
         done
         packaging/llvm/build.sh repository /work/packages
@@ -616,14 +616,14 @@ jobs:
         cd /work/packages
         {
           echo "### Packages"
-          for package in *coretrace0.1*.deb; do
+          for package in *coretrace0.3*.deb; do
             dpkg-deb -I "$package" control
             echo "$(stat -c %s "$package") bytes, $(dpkg-deb -c "$package" | wc -l) entries"
             echo
           done
           cat SHA256SUMS
           mkdir /work/seen
-          for package in *coretrace0.1*.deb; do dpkg-deb -x "$package" /work/seen; done
+          for package in *coretrace0.3*.deb; do dpkg-deb -x "$package" /work/seen; done
           cat /work/seen/usr/share/doc/coretrace-llvm-*-libs/provenance.txt
         } | tee /work/description.txt | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
         cat /work/description.txt
@@ -711,7 +711,7 @@ jobs:
         {
           apt-get update
           apt-get install -y --no-install-recommends cmake ninja-build
-          bash scripts/ci/install-llvm-apt.sh 20 libclang-20-dev libclang-rt-20-dev
+          bash scripts/ci/install-llvm-apt.sh 20 libclang-20-dev libclang-rt-20-dev lld-20
         } > install.log 2>&1 || { tail -40 install.log; exit 1; }
 
     - name: Install, use, update and remove the packages

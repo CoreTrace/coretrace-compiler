@@ -97,8 +97,9 @@ versions_are() { # <version>
     grep '^i' | grep -vF " $1")" ]] || fail "not all at version $1"
 }
 
-clang_works() { # <clang> <label>
-  local way
+clang_works() { # <clang> <label> [<option>...]
+  local way clang="$1" label="$2"
+  shift 2
   cat > "$SCRATCH/a.c" <<'END'
 #include <immintrin.h>
 #include <stdio.h>
@@ -125,12 +126,12 @@ int main() {
 END
   for way in -O0 "-O2 -g" "-O2 -fPIC -fstack-protector-strong"; do
     # shellcheck disable=SC2086
-    "$1" $way "$SCRATCH/a.c" -o "$SCRATCH/a"
+    "$clang" $way "$@" "$SCRATCH/a.c" -o "$SCRATCH/a"
     # shellcheck disable=SC2086
-    "$1++" $way -std=c++20 "$SCRATCH/b.cpp" -o "$SCRATCH/b"
-    [[ "$("$SCRATCH/a")" == 42 && "$("$SCRATCH/b")" == "caught 13" ]] || fail "$2: wrong output"
+    "${clang/clang/clang++}" $way "$@" -std=c++20 "$SCRATCH/b.cpp" -o "$SCRATCH/b"
+    [[ "$("$SCRATCH/a")" == 42 && "$("$SCRATCH/b")" == "caught 13" ]] || fail "$label: wrong output"
   done
-  ok "$2 compiles and links C and C++, and the programs run"
+  ok "$label compiles and links C and C++, and the programs run"
 }
 
 add_our_packages() {
@@ -306,15 +307,19 @@ beside() {
 
   step "clang"
   clang_works "$PREFIX/bin/clang" "our clang"
-  clang_works "clang-$MAJOR" "the standard clang" 2> /dev/null ||
-    clang_works "/usr/lib/llvm-$MAJOR/bin/clang" "the standard clang"
+  clang_works "clang-$MAJOR" "the standard clang"
   loads_from "$PREFIX/lib" "$PREFIX/bin/clang" -c "$SCRATCH/b.cpp" -o "$SCRATCH/b.o"
   # shellcheck disable=SC2016
   printf 'int main(int n, char **v) { int a[2] = {0}; return a[n + 1]; }\n' > "$SCRATCH/c.c"
   "$PREFIX/bin/clang" -fsanitize=address,undefined -g "$SCRATCH/c.c" -o "$SCRATCH/c"
   ! "$SCRATCH/c" > "$OUT/sanitizer.txt" 2>&1 || fail "the sanitizer sees nothing"
   grep -m1 -E 'AddressSanitizer: stack-buffer-overflow|runtime error: index' "$OUT/sanitizer.txt"
+  # Its list of exceptions, in the same package, changes what it instruments.
+  "$PREFIX/bin/clang" -### -fsanitize=address "$SCRATCH/c.c" 2>&1 | grep -q asan_ignorelist.txt ||
+    fail "its sanitizer has no list of exceptions"
   ok "its sanitizers are those of libclang-rt-$MAJOR-dev"
+  clang_works "$PREFIX/bin/clang" "our clang, with lld" -fuse-ld=lld
+  clang_works "$PREFIX/bin/clang" "our clang, with LTO by gold" -flto -fuse-ld=gold
 
   step "updated"
   install_packages --only-upgrade "$DEV" "$LIBS" "$CLANG"
