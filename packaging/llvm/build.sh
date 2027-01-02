@@ -53,7 +53,7 @@ known() { # <installed>
 
 # Their names, from those of the build, as the recipe does in override_dh_install.
 rename_libraries() { # <debian>
-  local name lib="$1/tmp/$PREFIX/lib" dev="$1/dev/$PREFIX/lib"
+  local name lib="$1/built/$PREFIX/lib" dev="$1/dev/$PREFIX/lib"
   mkdir -p "$dev"
   name=$(objdump -p "$lib/libLLVM.so.1" | awk '$1 == "SONAME" { print $2 }')
   # The links are names that only a linker, or CMake, asks for: below, in the other package.
@@ -70,7 +70,7 @@ rename_libraries() { # <debian>
 # here. Each of those that the build made too must be the same.
 take_their_headers() { # <debian> <scratch>
   local headers="lib/clang/$MAJOR/include" differences
-  local ours="$1/tmp/$PREFIX/$headers" theirs="$2/theirs/usr/lib/llvm-$MAJOR/$headers"
+  local ours="$1/built/$PREFIX/$headers" theirs="$2/theirs/usr/lib/llvm-$MAJOR/$headers"
   test -f "$ours/stddef.h"
   differences=$(diff -rq "$ours" "$theirs" || true)
   echo "$differences"
@@ -86,7 +86,7 @@ link_to_theirs() { # <debian> <scratch>
   local theirs="$2/theirs/usr/lib/llvm-$MAJOR" ours="$1/dev/$PREFIX" entry
   mkdir -p "$ours/bin"
   (cd "$theirs" && find bin lib -mindepth 1 -maxdepth 1 | sort) | while read -r entry; do
-    [[ -e "$1/tmp/$PREFIX/$entry" || -L "$ours/$entry" || "$entry" == lib/cmake ]] && continue
+    [[ -e "$1/built/$PREFIX/$entry" || -L "$ours/$entry" || "$entry" == lib/cmake ]] && continue
     ln -s "/usr/lib/llvm-$MAJOR/$entry" "$ours/$entry"
   done
   ln -s "/usr/lib/llvm-$MAJOR/include" "$ours/include"
@@ -129,8 +129,8 @@ packages() { # <installed> <revision> <directory>
   source=$(readlink -f "$3")/source
   debian=$source/debian
   scratch=$(mktemp -d)
-  mkdir -p "$debian/source" "$debian/tmp"
-  cp -r "$1/usr" "$debian/tmp/"
+  mkdir -p "$debian/source" "$debian/built"
+  cp -r "$1/usr" "$debian/built/"
   rename_libraries "$debian"
   (cd "$scratch" && "$RECIPE" download "${LINKED[@]//@/$MAJOR}" "${COPIED[@]//@/$MAJOR}" &&
     for package in *.deb; do dpkg-deb -x "$package" theirs; done)

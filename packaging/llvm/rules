@@ -1,7 +1,7 @@
 #!/usr/bin/make -f
 # SPDX-License-Identifier: Apache-2.0
 #
-# The packages of coretrace-llvm, from what build.sh lays out: debian/tmp, which cmake installed,
+# The packages of coretrace-llvm, from what build.sh lays out: debian/built, which cmake installed,
 # and debian/dev, the links to the packages of apt.llvm.org.
 NAME := $(shell sed -n 's/^Source: //p' debian/control)
 MAJOR := $(lastword $(subst -, ,$(NAME)))
@@ -11,9 +11,12 @@ PREFIX := usr/lib/$(NAME)
 	dh $@
 
 override_dh_install:
-	dh_install -p$(NAME)-libs $(PREFIX)/lib
-	dh_install -pcoretrace-clang-$(MAJOR) $(PREFIX)/bin
+	dh_install -p$(NAME)-libs --sourcedir=debian/built $(PREFIX)/lib
+	dh_install -pcoretrace-clang-$(MAJOR) --sourcedir=debian/built $(PREFIX)/bin
 	dh_install -p$(NAME)-dev --sourcedir=debian/dev usr
+
+override_dh_missing:
+	dh_missing --fail-missing --sourcedir=debian/built
 
 override_dh_installdocs:
 	dh_installdocs debian/provenance.txt
@@ -30,7 +33,7 @@ override_dh_link:
 override_dh_makeshlibs:
 
 override_dh_shlibdeps:
-	dh_shlibdeps -l$(CURDIR)/debian/tmp/$(PREFIX)/lib -- --ignore-missing-info
+	dh_shlibdeps -l$(CURDIR)/debian/built/$(PREFIX)/lib -- --ignore-missing-info
 
 # As the recipe does. Packages with the debug information are left out.
 override_dh_dwz:
