@@ -55,15 +55,24 @@
 # On demand with the suite `llvm-bolt`: the libraries of the run `llvm_run` of that suite, which BOLT
 # rewrites in the order that programs run them (scripts/bench/llvm_bolt.sh). It keeps the names of
 # the artifacts, for the campaigns b9. `reduced` does it to apt.llvm.org's own libraries.
+#
+# On demand with the suite `llvm-packages`: trial packages for Ubuntu 24.04 of what the run
+# `llvm_run` of the suite llvm-recipe built (packaging/llvm), which are an artifact and are not
+# published. They are installed, updated and removed on a bare system and beside apt.llvm.org's;
+# the projects of CoreTrace that use LLVM are built and tested on both. With `llvm_before`, an
+# earlier run of this suite, the packages must be the same, byte for byte. The campaigns b9 take a
+# run of this suite as `llvm_run`: what they measure is then installed from the packages.
+#   Decided before any measure: the packages keep the speed of the build that they were made from
+#   if the interval of their difference with it holds 0, or if the difference is under 1 %
 name: Benchmarks
 
 on:
   workflow_dispatch:
     inputs:
       suite:
-        description: 'instrumentation; compilation: compilations outside instrumentation; llvm: its build for them; llvm-recipe: by the recipe of apt.llvm.org; llvm-bolt: the same, rewritten by BOLT'
+        description: 'instrumentation; compilation: compilations outside instrumentation; llvm: its build for them; llvm-recipe: by the recipe of apt.llvm.org; llvm-bolt: the same, rewritten by BOLT; llvm-packages: its packages'
         type: choice
-        options: [instrumentation, compilation, llvm, llvm-recipe, llvm-bolt]
+        options: [instrumentation, compilation, llvm, llvm-recipe, llvm-bolt, llvm-packages]
         default: instrumentation
       campaigns:
         description: 'compilation: a JSON list of b0 to b6, b7a-check, b7a, b7b-clang, b7b-lib, b8a-check, b8a, b8a-docker, b8a-cold, b9-check, b9-upstream, b9-homogeneous, b9-abi, b9, b9-docker, b9-consumers, b9-peak'
@@ -76,10 +85,10 @@ on:
         type: boolean
         default: false
       llvm_run:
-        description: 'compilation: for b9, the run of a suite llvm whose build is measured; llvm: a run whose profile serves again; llvm-recipe: the run whose profile it adds, none for the recipe as it is; llvm-bolt: the run of llvm-recipe whose libraries it rewrites'
+        description: 'compilation: for b9, the run of a suite llvm whose build is measured; llvm: a run whose profile serves again; llvm-recipe: the run whose profile it adds, none for the recipe as it is; llvm-bolt, llvm-packages: the run of llvm-recipe whose libraries it rewrites, or packages'
         default: ''
       llvm_before:
-        description: 'compilation: for b9, the run of an earlier build of ours, measured beside it; llvm-recipe: a run whose first clang serves again'
+        description: 'compilation: for b9, the run of an earlier build of ours, measured beside it; llvm-recipe: a run whose first clang serves again; llvm-packages: a run whose packages must be the same'
         default: ''
   pull_request:
     branches: [ main ]
@@ -557,6 +566,215 @@ jobs:
         path: /work/testers
         retention-days: 90
 
+  llvm-packages:
+    name: Packages of the recipe's LLVM
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'llvm-packages'
+    runs-on: ubuntu-24.04
+    # That of the recipe: its tools make the packages.
+    container: ubuntu@sha256:7c06e91f61fa88c08cc74f7e1b7c69ae24910d745357e0dfe1d2c0322aaf20f9
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Get what the recipe installed
+      uses: actions/download-artifact@v4
+      with:
+        name: llvm-installed
+        path: /work
+        run-id: ${{ inputs.llvm_run }}
+        github-token: ${{ github.token }}
+
+    # Twice, under two revisions, for an update.
+    - name: Make the packages
+      run: |
+        packaging/llvm/build.sh prepare > prepare.log 2>&1 || { tail -40 prepare.log; exit 1; }
+        mkdir /work/installed
+        tar -C /work/installed -xf /work/installed.tar
+        rm /work/installed.tar
+        for revision in 0.1 0.2; do
+          packaging/llvm/build.sh packages /work/installed "$revision" /work/packages
+        done
+        packaging/llvm/build.sh repository /work/packages
+
+    - name: Keep them
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-packages
+        path: /work/packages
+        retention-days: 90
+
+    - name: Describe them
+      run: |
+        cd /work/packages
+        {
+          echo "### Packages"
+          for package in *coretrace0.1*.deb; do
+            dpkg-deb -I "$package" control
+            echo "$(stat -c %s "$package") bytes, $(dpkg-deb -c "$package" | wc -l) entries"
+            echo
+          done
+          cat SHA256SUMS
+          mkdir /work/seen
+          for package in *coretrace0.1*.deb; do dpkg-deb -x "$package" /work/seen; done
+          cat /work/seen/usr/share/doc/coretrace-llvm-*-libs/provenance.txt
+        } | tee /work/description.txt | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+        cat /work/description.txt
+
+    - name: Get the build as it was measured
+      uses: actions/download-artifact@v4
+      with:
+        name: llvm-build-1
+        path: /work/measured
+        run-id: ${{ inputs.llvm_run }}
+        github-token: ${{ github.token }}
+
+    # What is measured was not installed: of all that a program loads, only the table that holds
+    # the search path may differ.
+    - name: Compare the libraries of the packages with those of the build
+      run: |
+        if [[ ! -e /work/measured/lib ]]; then echo "a trial: no build"; exit 0; fi
+        for file in lib/libLLVM.so.20.1 lib/libclang-cpp.so.20.1 bin/clang-20; do
+          echo "== $file"
+          diff <(scripts/bench/llvm_recipe.sh sections "/work/measured/$file") \
+            <(scripts/bench/llvm_recipe.sh sections "/work/seen/usr/lib/coretrace-llvm-20/$file") |
+            tee /work/differ.txt || true
+          test "$(grep '^[<>]' /work/differ.txt | cut -d' ' -f2 | sort -u)" = .dynstr
+        done
+
+    - name: Get the packages of the other run
+      if: inputs.llvm_before != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: llvm-packages
+        path: /work/other
+        run-id: ${{ inputs.llvm_before }}
+        github-token: ${{ github.token }}
+
+    - name: Compare them
+      if: inputs.llvm_before != ''
+      run: |
+        diff /work/other/SHA256SUMS /work/packages/SHA256SUMS
+        (cd /work/other && sha256sum -c SHA256SUMS)
+        echo "the packages of run ${{ inputs.llvm_before }} are the same, byte for byte" |
+          tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Get what checks the build
+      if: ${{ !inputs.reduced }}
+      uses: actions/download-artifact@v4
+      with:
+        name: llvm-testers
+        path: /work/testers
+        run-id: ${{ inputs.llvm_run }}
+        github-token: ${{ github.token }}
+
+    - name: Keep it beside the packages
+      if: ${{ !inputs.reduced }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-testers
+        path: /work/testers
+        retention-days: 90
+
+  llvm-packages-install:
+    name: The packages on Ubuntu 24.04, ${{ matrix.system }}
+    needs: llvm-packages
+    runs-on: ubuntu-24.04
+    container: ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [clean, beside]
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: llvm-packages
+        path: /work/packages
+
+    - name: Install the LLVM of apt.llvm.org
+      if: matrix.system == 'beside'
+      run: |
+        {
+          apt-get update
+          apt-get install -y --no-install-recommends cmake ninja-build
+          bash scripts/ci/install-llvm-apt.sh 20 libclang-20-dev libclang-rt-20-dev
+        } > install.log 2>&1 || { tail -40 install.log; exit 1; }
+
+    - name: Install, use, update and remove the packages
+      run: packaging/llvm/check.sh "${{ matrix.system }}" /work/packages /work/out
+
+    - name: Keep the results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-packages-${{ matrix.system }}
+        path: /work/out
+        retention-days: 90
+
+  llvm-packages-projects:
+    name: ${{ matrix.project }} on ${{ matrix.llvm == 'apt' && 'apt.llvm.org''s LLVM' || 'the packages' }}
+    needs: llvm-packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [compiler, stack-analyzer, concurrency-analyzer, runtime-analyzer, coretrace]
+        llvm: [apt, packages]
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: llvm-packages
+        path: packages
+
+    - name: Install LLVM
+      run: |
+        sudo apt-get update
+        packaging/llvm/consumers.sh install
+        sudo bash scripts/ci/install-llvm-apt.sh 20 libclang-20-dev
+        sudo mkdir -p /work
+        sudo chown "$(id -u):$(id -g)" /work
+        mv packages /work/packages
+        prefix=/usr/lib/llvm-20
+        if [[ "${{ matrix.llvm }}" == packages ]]; then
+          packaging/llvm/build.sh use /work/packages
+          prefix=/usr/lib/coretrace-llvm-20
+        fi
+        echo "LLVM_PREFIX=$prefix" >> "$GITHUB_ENV"
+        dpkg-query -W '*llvm*' '*clang*' | grep -P '\t.'
+
+    - name: Build it and run its tests
+      shell: bash
+      run: |
+        packaging/llvm/consumers.sh "${{ matrix.project }}" "$LLVM_PREFIX" /work/out |
+          tee /work/summary.txt
+        tail -1 /work/summary.txt >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Run it where only the packages are, and where they are no more
+      if: matrix.project == 'compiler' && matrix.llvm == 'packages'
+      run: packaging/llvm/consumers.sh deployed "$LLVM_PREFIX" /work/packages /work/out
+
+    - name: Keep the results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: llvm-packages-${{ matrix.project }}-${{ matrix.llvm }}
+        path: /work/out
+        retention-days: 90
+
   compilation:
     name: Compilation ${{ matrix.campaign }} (ubuntu-24.04, LLVM 20)
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'compilation'
@@ -760,14 +978,24 @@ jobs:
         check analyses --analyzer /work/corpus-src/analyzer/build/stack_usage_analyzer \
           --out /work/out/check
 
+    # A run has either the files of a build or packages.
     - name: Get our own build of LLVM
       if: startsWith(matrix.campaign, 'b9')
       uses: actions/download-artifact@v4
       with:
-        name: llvm-build-1
+        pattern: llvm-{build-1,packages}
+        merge-multiple: true
         path: ${{ env.CORETRACE_LLVM }}
         run-id: ${{ inputs.llvm_run }}
         github-token: ${{ github.token }}
+
+    - name: Install it, if it is in packages
+      if: startsWith(matrix.campaign, 'b9')
+      run: |
+        compgen -G "$CORETRACE_LLVM/*.deb" > /dev/null || exit 0
+        mv "$CORETRACE_LLVM" /work/packages
+        packaging/llvm/build.sh use /work/packages | tee /work/out/packages.txt
+        ln -s /usr/lib/coretrace-llvm-20 "$CORETRACE_LLVM"
 
     - name: Get what checks it
       if: matrix.campaign == 'b9-abi' || matrix.campaign == 'b9-homogeneous'
@@ -818,7 +1046,7 @@ jobs:
         mv /work/build/v0.14.0 /work/build/apt
         for build in $(cat /work/other-builds.txt); do
           start=$(date +%s)
-          packages=$(echo "/work/llvm/$build"/lib*/cmake)
+          packages=$(echo "$(scripts/bench/llvm_builds.sh prefix "/work/llvm/$build")"/lib*/cmake)
           compiler=(-DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20)
           case "$build" in
             apt-static) options=(-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld) ;;
@@ -879,7 +1107,8 @@ jobs:
             tree="/work/build/analyzer-$build"
             options=(-DCMAKE_EXE_LINKER_FLAGS=-Wl,--disable-new-dtags)
           fi
-          packages=$(echo "/work/llvm/$build"/lib*/cmake)
+          prefix=$(scripts/bench/llvm_builds.sh prefix "/work/llvm/$build")
+          packages=$(echo "$prefix"/lib*/cmake)
           cmake -S bench/analyzer -B "$tree" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 "${options[@]}" \
@@ -902,7 +1131,7 @@ jobs:
           if grep -q "$V0130_SHA" "$program"; then exit 1; fi
           # Its libraries are those of this build, both of them.
           [[ "$build" == apt ]] || test "$(ldd "$program" |
-            grep -cE "lib(LLVM|clang-cpp)\\.so\\.20\\.1 => /work/llvm/$build")" = 2
+            grep -cE "lib(LLVM|clang-cpp)\\.so\\.20\\.1 => $prefix")" = 2
           echo "analyzer on $build in $(($(date +%s) - start)) s: compilerlib" \
             "$(git -C "$tree/_deps/cc-src" describe --tags), $(ldd "$program" |
               grep -oE '/[^ ]*/lib(LLVM|clang-cpp)[^ ]*' | xargs readlink -f | tr '\n' ' ')" |
@@ -988,7 +1217,8 @@ jobs:
         test "$(grep -c "$CORETRACE_LLVM/lib" /work/out/beside/on-demand.txt)" = 2
         "${analyze[@]}" > /work/out/beside/packages.json
         LD_LIBRARY_PATH=$CORETRACE_LLVM/lib "${analyze[@]}" > /work/out/beside/beside.json
-        docker run --rm -v /work:/work:ro -v /usr/lib/llvm-20/lib/clang:/usr/lib/llvm-20/lib/clang:ro \
+        ours=$(readlink -f "$CORETRACE_LLVM")
+        docker run --rm -v /work:/work:ro -v "$ours:$ours:ro" -v /usr/lib/llvm-20/lib/clang:/usr/lib/llvm-20/lib/clang:ro \
           -e LD_LIBRARY_PATH="$CORETRACE_LLVM/lib" \
           ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a bash -c '
             { apt-get update && apt-get install -y --no-install-recommends libc6-dev \
@@ -1040,6 +1270,11 @@ jobs:
           libraries=/usr/lib/llvm-20/lib
           [[ "$build" == coretrace ]] && libraries=/work/llvm/coretrace/lib
           if [[ "$CAMPAIGN-$build" == b9-homogeneous-coretrace ]]; then
+            if [[ -L /work/llvm/coretrace ]]; then
+              # Nothing is added to what is installed.
+              rm /work/llvm/coretrace
+              cp -rs /usr/lib/coretrace-llvm-20/. /work/llvm/coretrace
+            fi
             cp --remove-destination /work/testers/bin/c-index-test /work/llvm/coretrace/bin/
             cp --remove-destination /work/testers/lib/* /work/llvm/coretrace/lib/
             chmod +x /work/llvm/coretrace/bin/c-index-test
