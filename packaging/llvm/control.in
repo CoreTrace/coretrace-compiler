@@ -1,0 +1,57 @@
+Source: coretrace-llvm-@MAJOR@
+Section: devel
+Priority: optional
+Maintainer: CoreTrace contributors <packages@coretrace.invalid>
+Build-Depends: debhelper-compat (= 13)
+Rules-Requires-Root: no
+Standards-Version: 4.7.0
+Homepage: https://github.com/CoreTrace/coretrace-compiler
+
+Package: coretrace-llvm-@MAJOR@-libs
+Architecture: any
+Section: libs
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Built-Using: @SOURCES@
+Description: LLVM and Clang libraries compiled with a profile
+ LLVM and Clang @LLVM@, from the sources and by the recipe of apt.llvm.org,
+ neither of them changed, with one more option: a profile of what compilations
+ run (PGO), which makes them faster.
+ .
+ They are in /usr/lib/coretrace-llvm-@MAJOR@, for the programs that ask for them
+ there. The LLVM of the system, if there is one, stays the default one.
+ .
+ This package contains libLLVM, libclang-cpp and the headers of Clang: what a
+ program linked with them needs to run.
+
+Package: coretrace-clang-@MAJOR@
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends},
+ coretrace-llvm-@MAJOR@-libs (= ${binary:Version}),
+ @DEVLIBS@, libc6-dev, binutils
+Suggests: libclang-rt-@MAJOR@-dev
+Built-Using: @SOURCES@
+Description: C and C++ compiler compiled with a profile
+ LLVM and Clang @LLVM@, from the sources and by the recipe of apt.llvm.org,
+ neither of them changed, with one more option: a profile of what compilations
+ run (PGO), which makes them faster.
+ .
+ This package contains /usr/lib/coretrace-llvm-@MAJOR@/bin/clang, which is not in
+ the PATH. Its sanitizers are those of libclang-rt-@MAJOR@-dev.
+
+Package: coretrace-llvm-@MAJOR@-dev
+Architecture: any
+Section: libdevel
+Depends: ${misc:Depends},
+ coretrace-llvm-@MAJOR@-libs (= ${binary:Version}),
+ coretrace-clang-@MAJOR@ (= ${binary:Version}),
+ llvm-@MAJOR@-dev (>= @EPOCH@@LLVM@~), llvm-@MAJOR@-dev (<< @EPOCH@@NEXT@~),
+ libclang-@MAJOR@-dev (>= @EPOCH@@LLVM@~), libclang-@MAJOR@-dev (<< @EPOCH@@NEXT@~)
+Description: LLVM and Clang compiled with a profile, to build programs with
+ What CMake needs to build a program with coretrace-llvm-@MAJOR@-libs:
+ .
+  -DLLVM_DIR=/usr/lib/coretrace-llvm-@MAJOR@/lib/cmake/llvm
+  -DClang_DIR=/usr/lib/coretrace-llvm-@MAJOR@/lib/cmake/clang
+ .
+ The headers, the static libraries and the other programs are those of
+ llvm-@MAJOR@-dev and libclang-@MAJOR@-dev, of the same version of LLVM: this package
+ contains links to them.

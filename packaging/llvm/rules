@@ -1,0 +1,39 @@
+#!/usr/bin/make -f
+# SPDX-License-Identifier: Apache-2.0
+#
+# The packages of coretrace-llvm, from what build.sh lays out: debian/tmp, which cmake installed,
+# and debian/dev, the links to the packages of apt.llvm.org.
+NAME := $(shell sed -n 's/^Source: //p' debian/control)
+MAJOR := $(lastword $(subst -, ,$(NAME)))
+PREFIX := usr/lib/$(NAME)
+
+%:
+	dh $@
+
+override_dh_install:
+	dh_install -p$(NAME)-libs $(PREFIX)/lib
+	dh_install -pcoretrace-clang-$(MAJOR) $(PREFIX)/bin
+	dh_install -p$(NAME)-dev --sourcedir=debian/dev usr
+
+override_dh_installdocs:
+	dh_installdocs debian/provenance.txt
+
+# The sanitizers and the other libraries of compiler-rt are not built: those of apt.llvm.org,
+# or of Ubuntu, are found if they are installed.
+override_dh_link:
+	dh_link -pcoretrace-clang-$(MAJOR) usr/lib/llvm-$(MAJOR)/lib/clang/$(MAJOR)/lib \
+		$(PREFIX)/lib/clang/$(MAJOR)/lib
+	dh_link --remaining-packages
+
+# Only who asks for these libraries gets them: the loader is not told where they are, and no
+# package comes to depend on them by itself.
+override_dh_makeshlibs:
+
+override_dh_shlibdeps:
+	dh_shlibdeps -l$(CURDIR)/debian/tmp/$(PREFIX)/lib -- --ignore-missing-info
+
+# As the recipe does. Packages with the debug information are left out.
+override_dh_dwz:
+
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym
